@@ -63,9 +63,9 @@ function parseCourse(text) {
   return result;
 }
 
-// Walks the text up to `offset` and returns the innermost open call:
-// { fn, argIndex, positional, kw, used, argStart, inString, strStart }, or null outside a call or in a comment.
-function callContext(text, offset) {
+// Walks the text up to `offset`: the open brackets (innermost last) and the string the cursor is in.
+// null in a comment.
+function scan(text, offset) {
   const stack = [];
   let i = 0, inString = null, strStart = -1;
   while (i < offset) {
@@ -97,7 +97,7 @@ function callContext(text, offset) {
         // "def f(" and "class C(" are definitions, not calls.
         if (m && !m[1] && !/^(def|class|if|elif|while|for|return|and|or|not|in|lambda)$/.test(m[2])) fn = m[2];
       }
-      stack.push({ fn, call: ch === "(", argIndex: 0, positional: 0, kw: null, used: new Set(), argStart: i + 1 });
+      stack.push({ fn, ch, open: i, call: ch === "(", argIndex: 0, positional: 0, kw: null, used: new Set(), argStart: i + 1 });
     } else if (ch === ")" || ch === "]" || ch === "}") {
       stack.pop();
     } else if (top && ch === ",") {
@@ -111,9 +111,38 @@ function callContext(text, offset) {
     }
     i++;
   }
-  const top = stack[stack.length - 1];
+  return { stack, inString, strStart };
+}
+
+// The innermost open call: { fn, argIndex, positional, kw, used, argStart, inString, strStart }, or null outside a call or in a comment.
+function callContext(text, offset) {
+  const s = scan(text, offset);
+  if (!s) return null;
+  const top = s.stack[s.stack.length - 1];
   if (!top || !top.call || !top.fn) return null;
-  return { ...top, inString: inString && inString.length === 1 ? inString : null, strStart };
+  return { ...top, inString: s.inString && s.inString.length === 1 ? s.inString : null, strStart: s.strStart };
+}
+
+// Where an action can be typed: directly in the COURSE list (COURSE = [...] or COURSE = _flat([...])), at the start
+// of an item. Returns { start } (offset where the word being typed begins), or null.
+function courseItemAt(text, offset) {
+  const s = scan(text, offset);
+  if (!s || s.inString) return null;
+  const top = s.stack[s.stack.length - 1];
+  if (!top || top.ch !== "[") return null;
+  if (!/(^|\n)COURSE\s*=\s*(_flat\(\s*)?$/.test(text.slice(Math.max(0, top.open - 40), top.open))) return null;
+  const typed = text.slice(top.argStart, offset).replace(/#[^\n]*/g, "");
+  const m = typed.match(/^\s*([A-Za-z_]\w*)?$/);
+  if (!m) return null;
+  return { start: offset - (m[1] || "").length };
+}
+
+// A top-level switch being set: "NAME = val|" at the start of a line. Returns { name, start } or null.
+function switchAt(text, offset) {
+  const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
+  const m = text.slice(lineStart, offset).match(/^([A-Z][A-Z0-9_]*)\s*=\s*("?[\w.-]*)$/);
+  if (!m) return null;
+  return { name: m[1], start: offset - m[2].length };
 }
 
 // The parameter the cursor is on: the keyword being typed, or the positional slot.
@@ -124,4 +153,4 @@ function paramAt(fn, ctx) {
   return p ? p.name : null;
 }
 
-module.exports = { splitTop, tupleNames, parseCourse, callContext, paramAt };
+module.exports = { splitTop, tupleNames, parseCourse, callContext, courseItemAt, switchAt, paramAt };

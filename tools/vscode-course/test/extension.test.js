@@ -21,7 +21,7 @@ const fakeVscode = {
   SignatureHelp: class {},
   SnippetString: class { constructor(v) { this.value = v; } },
   CompletionItem: class { constructor(l, k) { this.label = l; this.kind = k; } },
-  CompletionItemKind: { EnumMember: 1, Property: 2 },
+  CompletionItemKind: { EnumMember: 1, Property: 2, Function: 3, Value: 4 },
   DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
   StatusBarAlignment: { Left: 1 },
   languages: {
@@ -88,4 +88,41 @@ test("a value list inside until=\"...\"", () => {
   const d = doc(text);
   const items = registered.complete.provideCompletionItems(d, d.positionAt(text.length));
   assert.ok(items.some((i) => i.label === "junction"));
+});
+
+test("at the start of a COURSE item: actions, common first, advanced last, with argument templates", () => {
+  const src = fs.readFileSync(REAL, "utf8");
+  const at = src.indexOf("    finish(),");
+  const text = src.slice(0, at) + "    tu" + src.slice(at);
+  const d = doc(text);
+  const items = registered.complete.provideCompletionItems(d, d.positionAt(at + 6));
+  assert.ok(items && items.length > 20, "actions offered");
+  const names = items.map((i) => i.label);
+  assert.ok(names.indexOf("follow") < names.indexOf("back"), "common before the rest");
+  assert.ok(names.indexOf("back") < names.indexOf("_to_crosswalk"), "advanced last");
+  const turn = items.find((i) => i.label === "turn");
+  assert.strictEqual(turn.insertText.value, 'turn("${1|right,left|}")');
+  assert.strictEqual(items.find((i) => i.label === "go").insertText.value, "go($0)");
+  assert.strictEqual(d.offsetAt(turn.range.start), at + 4, "replaces the word being typed");
+});
+
+test("a number option offers common values and shows its range", () => {
+  const text = fs.readFileSync(REAL, "utf8") + "\nX = [go(at=";
+  const d = doc(text);
+  const items = registered.complete.provideCompletionItems(d, d.positionAt(text.length));
+  assert.deepStrictEqual(items.map((i) => i.label), ["0.6", "0.73", "0.85"]);
+  assert.match(items[0].detail, /0\.4~1/);
+  const opts = registered.complete.provideCompletionItems(doc(text.slice(0, -3)), doc(text.slice(0, -3)).positionAt(text.length - 3));
+  assert.match(opts.find((i) => i.label === "at=").detail, /0\.4~1/);
+});
+
+test("switch values at the top of the file", () => {
+  const src = fs.readFileSync(REAL, "utf8");
+  for (const [line, want] of [["LANE_POINTS = ", '"pairs"'], ["SLOWDOWN_ON = ", "True"], ["SPEED = ", "0.95"]]) {
+    const at = src.indexOf("\n" + line) + 1 + line.length;
+    const text = src.slice(0, at) + src.slice(src.indexOf("\n", at));
+    const d = doc(text);
+    const items = registered.complete.provideCompletionItems(d, d.positionAt(at));
+    assert.ok(items && items.some((i) => i.label === want), `${line} offers ${want}: ${items && items.map((i) => i.label)}`);
+  }
 });

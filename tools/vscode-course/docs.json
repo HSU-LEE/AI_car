@@ -73,7 +73,10 @@
         "sec": "달릴 시간(초). 시간만 주면 시간으로 끝납니다.",
         "until": "끝 조건. 시간도 조건도 없으면 \"junction\"(교차로가 보일 때)입니다."
       },
-      "examples": ["follow(3)", "follow(until=\"crosswalk\")"]
+      "examples": [
+        "follow(3)",
+        "follow(until=\"crosswalk\")"
+      ]
     },
     "straight": {
       "doc": "차선을 보지 않고 곧게 갑니다.",
@@ -82,7 +85,9 @@
         "until": "끝 조건. 새 차선이 잡히면 끝내려면 \"lane\"",
         "angle": "바퀴 각도. \"hold\"는 지금 각도 그대로, 0은 정면입니다."
       },
-      "examples": ["straight(1.5, angle=0)"]
+      "examples": [
+        "straight(1.5, angle=0)"
+      ]
     },
     "push": {
       "doc": "straight()와 같지만 속도를 지키며 갑니다. 속도는 speed=, set_speed(), SPEED 순서로 정해집니다.",
@@ -90,7 +95,9 @@
         "sec": "가는 시간(초)",
         "angle": "바퀴 각도. \"hold\"는 지금 각도 그대로, 0은 정면입니다."
       },
-      "examples": ["set_speed(0.6), push(1.0)"]
+      "examples": [
+        "set_speed(0.6), push(1.0)"
+      ]
     },
     "right": {
       "doc": "새 차선이 잡힐 때까지 우회전합니다. 적어도 0.5초, 길어도 3초 동안 돕니다. 회전 뒤 정렬과 주행까지 한 번에 하려면 tr()을 씁니다.",
@@ -98,7 +105,10 @@
         "sec": "주면 그 시간 동안만 돕니다.",
         "angle": "바퀴 각도. 없으면 최대로 꺾습니다."
       },
-      "examples": ["right()", "right(angle=20)"]
+      "examples": [
+        "right()",
+        "right(angle=20)"
+      ]
     },
     "left": {
       "doc": "새 차선이 잡힐 때까지 좌회전합니다. 적어도 0.5초, 길어도 3초 동안 돕니다. 회전 뒤 정렬과 주행까지 한 번에 하려면 tl()을 씁니다.",
@@ -106,14 +116,19 @@
         "sec": "주면 그 시간 동안만 돕니다.",
         "angle": "바퀴 각도. 없으면 최대로 꺾습니다."
       },
-      "examples": ["left()", "left(angle=20)"]
+      "examples": [
+        "left()",
+        "left(angle=20)"
+      ]
     },
     "turn": {
       "doc": "방향을 값으로 받아 left() 또는 right()를 부릅니다. 같은 코스를 방향만 바꿔 쓸 때 편합니다.",
       "params": {
         "direction": "\"left\" 또는 \"right\""
       },
-      "examples": ["turn(\"right\")"]
+      "examples": [
+        "turn(\"right\")"
+      ]
     },
     "curve": {
       "doc": "정한 바퀴 각도로 돌면서 차선 따라가기를 섞습니다. 완만한 곡선을 일정하게 돌 때 씁니다.",
@@ -121,7 +136,9 @@
         "angle": "바퀴 각도(-90~90, +는 오른쪽)",
         "sec": "도는 시간(초)"
       },
-      "examples": ["curve(12, 2)"]
+      "examples": [
+        "curve(12, 2)"
+      ]
     },
     "back": {
       "doc": "차선을 보지 않고 뒤로 갑니다.",
@@ -130,14 +147,19 @@
         "speed": "후진 속도(기본 0.5). 후진은 전진보다 힘이 더 듭니다.",
         "angle": "바퀴 각도. 10이면 차 뒤쪽이 오른쪽으로 갑니다."
       },
-      "examples": ["back(1.5)", "back(1, angle=10)"]
+      "examples": [
+        "back(1.5)",
+        "back(1, angle=10)"
+      ]
     },
     "stop": {
       "doc": "그 자리에서 정한 시간 동안 섭니다.",
       "params": {
         "sec": "서 있는 시간(초)"
       },
-      "examples": ["stop(1.5)"]
+      "examples": [
+        "stop(1.5)"
+      ]
     },
     "wait_green": {
       "doc": "선 채로 초록불을 기다립니다. 빨간불을 봤으면 시간 제한 없이 기다리고, 신호등을 못 찾으면 max_sec초 뒤에 출발합니다. RED_BACK_ON = True면 빨간불을 못 찾았을 때 조금씩 뒤로 가며 다시 찾습니다.",
@@ -145,7 +167,9 @@
         "max_sec": "신호등을 못 찾았을 때 기다리는 시간(초)",
         "min_sec": "초록불이어도 적어도 이 시간(초)은 기다립니다."
       },
-      "examples": ["wait_green(max_sec=20)"]
+      "examples": [
+        "wait_green(max_sec=20)"
+      ]
     },
     "wait": {
       "doc": "선 채로 앞의 장애물이 치워질 때까지 기다립니다. 거리센서가 없으면 주행을 시작하지 않습니다.",
@@ -153,45 +177,59 @@
         "sec": "주면 그 시간과 조건 중 먼저 오는 쪽에서 끝납니다.",
         "hold_sec": "치워진 상태가 이 시간(초) 동안 이어져야 출발합니다."
       },
-      "examples": ["wait(hold_sec=1)"]
+      "examples": [
+        "wait(hold_sec=1)"
+      ]
     },
     "next": {
       "doc": "웹 화면에서 Enter를 누를 때까지 기다립니다. 코스를 한 단계씩 확인할 때 씁니다.",
       "params": {},
-      "examples": ["next()"]
+      "examples": [
+        "next()"
+      ]
     },
     "start_gate": {
       "doc": "출발 차단바가 올라가고 hold_sec초가 지나면 출발합니다. 거리센서가 없으면 주행을 시작하지 않습니다.",
       "params": {
         "hold_sec": "차단바가 올라간 뒤 기다리는 시간(초)"
       },
-      "examples": ["start_gate(2)"]
+      "examples": [
+        "start_gate(2)"
+      ]
     },
     "finish": {
       "doc": "코스를 끝내고 섭니다. 마지막 동작 뒤에 없어도 차는 멈춥니다.",
       "params": {},
-      "examples": ["finish()"]
+      "examples": [
+        "finish()"
+      ]
     },
     "set_speed": {
       "doc": "이 뒤 동작의 주행 속도를 바꿉니다. set_speed()만 쓰면 SPEED로 돌아갑니다. 회전, straight(), speed=를 직접 준 동작은 바뀌지 않습니다.",
       "params": {
         "speed": "새 주행 속도(0~1)"
       },
-      "examples": ["set_speed(0.5)"]
+      "examples": [
+        "set_speed(0.5)"
+      ]
     },
     "set_style": {
       "doc": "이 뒤 차선 주행의 조향 성향을 바꿉니다. set_style()만 쓰면 기본으로 돌아갑니다. speed=를 직접 준 차선 주행에도 적용되고, tr()/tl() 안의 단계에는 적용되지 않습니다.",
       "params": {
         "style": "\"soft\", \"normal\", \"sharp\""
       },
-      "examples": ["set_style(\"soft\")"]
+      "examples": [
+        "set_style(\"soft\")"
+      ]
     },
     "set_steer": {
       "doc": "이 뒤 차선 주행의 최대 조향각(도)을 정합니다. set_steer()만 쓰면 STEER_MAX로 돌아갑니다. speed=를 직접 준 차선 주행에도 적용되고, tr()/tl() 안의 단계에는 적용되지 않습니다.",
       "params": {
         "deg": "최대 조향각(도, 0~90)"
       },
-      "examples": ["set_steer(8)"]
+      "examples": [
+        "set_steer(8)"
+      ]
     },
     "go": {
       "doc": "교차로 앞까지 가서 끝납니다. 교차로 지점은 차선 선이 꺾이는 곳이고, 꺾이는 곳이 안 보이면 선이 끝나는 곳입니다. 테이프 이음새는 끝으로 보지 않습니다. 화면의 거리와 줄자로 잰 거리가 다르면 aicar calibrate --end 10 으로 다시 잽니다.",
@@ -201,7 +239,11 @@
         "sec": "교차로를 못 만나도 이 시간(초)이 지나면 끝납니다.",
         "nth": "nth=2면 교차로 하나를 지나치고 두 번째에서 끝납니다."
       },
-      "examples": ["go(cm=25)", "go(nth=2, gap=1)", "go(lanes=1.2)"]
+      "examples": [
+        "go(cm=25)",
+        "go(nth=2, gap=1)",
+        "go(lanes=1.2)"
+      ]
     },
     "to_junction": {
       "doc": "go()와 같습니다. 교차로 앞까지 가서 끝납니다.",
@@ -210,7 +252,9 @@
         "lanes": "cm 대신 차선 폭(20cm) 기준으로 적습니다.",
         "sec": "교차로를 못 만나도 이 시간(초)이 지나면 끝납니다."
       },
-      "examples": ["to_junction(cm=20)"]
+      "examples": [
+        "to_junction(cm=20)"
+      ]
     },
     "go_end": {
       "doc": "막다른 길에서 끝선이 차 앞 cm에 오면 섭니다(go()와 같은 차 앞 기준). 차선이 끊긴 곳은 끝으로 보지 않고 지나갑니다. 끝선이 차 밑으로 들어가 안 보여도 속도로 거리를 이어서 계산합니다.",
@@ -218,7 +262,9 @@
         "cm": "차 앞에서 끝선까지 남길 거리(0~40cm, 기본 10)",
         "sec": "끝선을 못 만나도 이 시간(초)이 지나면 끝납니다."
       },
-      "examples": ["go_end(10)"]
+      "examples": [
+        "go_end(10)"
+      ]
     },
     "go_dis": {
       "doc": "차선을 따라가다 앞 거리센서에 차단바가 잡히면 끝납니다. 바로 뒤에 start_gate()를 쓰면 차단바가 올라갈 때까지 기다렸다 출발합니다.",
@@ -226,7 +272,9 @@
         "sec": "못 만나도 이 시간(초)이 지나면 끝납니다(없으면 20초).",
         "blind_sec": "출발 직후 이 시간(초) 동안은 센서를 보지 않습니다."
       },
-      "examples": ["go_dis(), start_gate(1)"]
+      "examples": [
+        "go_dis(), start_gate(1)"
+      ]
     },
     "to_crosswalk": {
       "doc": "횡단보도 앞까지 가서 끝납니다.",
@@ -234,12 +282,17 @@
         "at": "횡단보도가 화면에서 이 높이까지 내려오면 끝납니다(0.4~1.0, 기본 0.67). 0.85보다 크면 못 볼 수 있습니다.",
         "sec": "못 만나도 이 시간(초)이 지나면 끝납니다."
       },
-      "examples": ["to_crosswalk(0.85)", "to_crosswalk(nth=2, gap=1.5)"]
+      "examples": [
+        "to_crosswalk(0.85)",
+        "to_crosswalk(nth=2, gap=1.5)"
+      ]
     },
     "pass_crosswalk": {
       "doc": "횡단보도를 다 지나갈 때까지 차선을 따라 달립니다(최대 5초).",
       "params": {},
-      "examples": ["pass_crosswalk()"]
+      "examples": [
+        "pass_crosswalk()"
+      ]
     },
     "_to_crosswalk": {
       "doc": "to_crosswalk()와 같지만 등록한 횡단보도 모양으로 판단합니다(aicar crosswalk로 등록).",
@@ -247,14 +300,18 @@
         "at": "횡단보도가 화면에서 이 높이까지 내려오면 끝납니다(0.4~1.0, 기본 0.67).",
         "sec": "못 만나도 이 시간(초)이 지나면 끝납니다."
       },
-      "examples": ["_to_crosswalk(0.85, nth=1, gap=1.5)"]
+      "examples": [
+        "_to_crosswalk(0.85, nth=1, gap=1.5)"
+      ]
     },
     "_pass_crosswalk": {
       "doc": "등록한 횡단보도를 다 지나갈 때까지 차선을 따라 달립니다.",
       "params": {
         "sec": "최대 시간(초, 기본 5)"
       },
-      "examples": ["_pass_crosswalk()"]
+      "examples": [
+        "_pass_crosswalk()"
+      ]
     },
     "go_to": {
       "doc": "등록한 정지 지점까지 가서 섭니다(aicar stoppoint로 등록). STOP_POINTS_ON = False면 go()처럼 교차로 앞에서 섭니다.",
@@ -265,14 +322,19 @@
         "cm": "STOP_POINTS_ON = False일 때 go(cm=)처럼 씁니다.",
         "lanes": "cm 대신 차선 폭(20cm) 기준으로 적습니다."
       },
-      "examples": ["go_to(\"A\")", "go_to(\"A|B\", offset=3)"]
+      "examples": [
+        "go_to(\"A\")",
+        "go_to(\"A|B\", offset=3)"
+      ]
     },
     "to_gap": {
       "doc": "차선이 끊기는 곳 앞까지 가서 끝납니다. 끊긴 곳을 지나가기만 하면 될 때는 쓰지 않아도 됩니다. follow()와 go()가 그대로 지나갑니다.",
       "params": {
         "sec": "못 만나도 이 시간(초)이 지나면 끝납니다."
       },
-      "examples": ["to_gap(0.85)"]
+      "examples": [
+        "to_gap(0.85)"
+      ]
     },
     "to_end": {
       "doc": "바로 앞의 끝, 가로선이나 차선이 끊긴 곳 중 먼저 오는 곳에서 끝납니다. 막다른 길에서 차 앞 몇 cm에 세우려면 go_end()를 씁니다.",
@@ -281,7 +343,9 @@
         "lanes": "cm 대신 차선 폭(20cm) 기준으로 적습니다.",
         "sec": "max_sec=와 같습니다."
       },
-      "examples": ["to_end(cm=10)"]
+      "examples": [
+        "to_end(cm=10)"
+      ]
     },
     "cross_gap": {
       "doc": "끊긴 곳 앞까지 간 뒤 새 차선이 잡힐 때까지 곧게 갑니다. 보통의 끊긴 곳은 follow()와 go()만으로 지나갑니다. 끊긴 곳에서 따로 서야 할 때만 씁니다.",
@@ -289,7 +353,9 @@
         "angle": "곧게 갈 때의 바퀴 각도(0은 정면)",
         "sec": "주면 그 시간(초) 동안만 곧게 갑니다."
       },
-      "examples": ["cross_gap(0.85)"]
+      "examples": [
+        "cross_gap(0.85)"
+      ]
     },
     "traffic": {
       "doc": "횡단보도 앞에 서서 초록불에 출발합니다. to_crosswalk()와 wait_green()을 합친 것입니다.",
@@ -297,7 +363,9 @@
         "at": "횡단보도 앞에서 설 위치(0.4~1.0, 기본 0.73)",
         "max_sec": "신호등을 못 찾았을 때 기다리는 시간(초)"
       },
-      "examples": ["traffic(0.73, max_sec=10)"]
+      "examples": [
+        "traffic(0.73, max_sec=10)"
+      ]
     },
     "cross": {
       "doc": "교차로선까지 가서 정면으로 건넙니다. line=\"crosswalk\"면 횡단보도를 건넙니다.",
@@ -305,7 +373,10 @@
         "line": "\"junction\"(교차로선) 또는 \"crosswalk\"(횡단보도)",
         "approach": "False는 이미 선 앞에 서 있을 때 씁니다."
       },
-      "examples": ["cross()", "cross(line=\"crosswalk\")"]
+      "examples": [
+        "cross()",
+        "cross(line=\"crosswalk\")"
+      ]
     },
     "corner": {
       "doc": "교차로 앞까지 가서 go_sec초 더 간 뒤 꺾고, 정렬해서 달립니다.",
@@ -315,7 +386,9 @@
         "wide": "꺾기 전에 바깥쪽으로 치우칠 거리(cm, -8~8)",
         "stop_sec": "정렬한 뒤 천천히 달리는 시간(초)"
       },
-      "examples": ["corner(\"right\")"]
+      "examples": [
+        "corner(\"right\")"
+      ]
     },
     "uturn": {
       "doc": "교차로 선 앞에서 최대로 꺾어 돌아 반대 차선에 정렬합니다.",
@@ -324,7 +397,9 @@
         "blind_sec": "돌기 시작한 뒤 이 시간(초) 동안은 새 차선을 보지 않습니다.",
         "stop_sec": "정렬한 뒤 천천히 달리는 시간(초)"
       },
-      "examples": ["uturn(\"left\")"]
+      "examples": [
+        "uturn(\"left\")"
+      ]
     },
     "tr": {
       "doc": "우회전하고 차로에 맞춰 정렬한 뒤 sec초 동안 달립니다. 속도는 speed=, set_speed(), SPEED 순서로 정해지고 줄이지 않습니다.",
@@ -334,7 +409,10 @@
         "deg": "이만큼(도) 돌면 회전을 끝냅니다(기본 90).",
         "align": "False면 정렬을 건너뜁니다."
       },
-      "examples": ["tr()", "tr(align=False)"]
+      "examples": [
+        "tr()",
+        "tr(align=False)"
+      ]
     },
     "tl": {
       "doc": "좌회전하고 차로에 맞춰 정렬한 뒤 sec초 동안 달립니다. 급한 U자 곡선처럼 차선 따라가기로 못 도는 곳은 tr(), tl(), uturn()으로 짭니다.",
@@ -344,7 +422,10 @@
         "deg": "이만큼(도) 돌면 회전을 끝냅니다(기본 90).",
         "align": "False면 정렬을 건너뜁니다."
       },
-      "examples": ["tl()", "tl(deg=80)"]
+      "examples": [
+        "tl()",
+        "tl(deg=80)"
+      ]
     }
   },
   "settings": {
@@ -364,5 +445,308 @@
     "PERSON_X": "사람을 찾는 가로 범위(왼쪽 0 ~ 오른쪽 1).",
     "PERSON_IN_LANE": "True면 발이 양쪽 차선 사이에 있어야 사람으로 봅니다. 차선이 안 보이면 어디든 인정합니다.",
     "PERSON_ANY": "True면 등록한 레고 말고 다른 레고 사람도 찾습니다."
+  },
+  "frequent": [
+    "follow",
+    "go",
+    "tl",
+    "tr",
+    "stop",
+    "start_gate",
+    "finish",
+    "wait_green",
+    "to_crosswalk",
+    "pass_crosswalk",
+    "uturn",
+    "to_end",
+    "go_to"
+  ],
+  "numbers": {
+    "at": {
+      "range": [
+        0.4,
+        1.0
+      ],
+      "unit": "",
+      "common": [
+        0.6,
+        0.73,
+        0.85
+      ]
+    },
+    "speed": {
+      "range": [
+        0,
+        1
+      ],
+      "unit": "",
+      "common": [
+        0.6,
+        0.8,
+        0.95
+      ]
+    },
+    "slow": {
+      "range": [
+        0,
+        1
+      ],
+      "unit": "",
+      "common": [
+        0.3,
+        0.4
+      ]
+    },
+    "min_speed": {
+      "range": [
+        0,
+        1
+      ],
+      "unit": "",
+      "common": [
+        0.3,
+        0.4
+      ]
+    },
+    "sec": {
+      "range": [
+        0,
+        30
+      ],
+      "unit": "초",
+      "common": [
+        0.5,
+        1,
+        2
+      ]
+    },
+    "blind_sec": {
+      "range": [
+        0,
+        5
+      ],
+      "unit": "초",
+      "common": [
+        0.5,
+        1,
+        1.5
+      ]
+    },
+    "min_sec": {
+      "range": [
+        0,
+        30
+      ],
+      "unit": "초",
+      "common": [
+        0.5,
+        1,
+        2.5
+      ]
+    },
+    "max_sec": {
+      "range": [
+        0,
+        60
+      ],
+      "unit": "초",
+      "common": [
+        5,
+        10
+      ]
+    },
+    "hold_sec": {
+      "range": [
+        0,
+        10
+      ],
+      "unit": "초",
+      "common": [
+        0.5,
+        1,
+        2
+      ]
+    },
+    "shift": {
+      "range": [
+        -8,
+        8
+      ],
+      "unit": "cm",
+      "common": [
+        -3,
+        3
+      ]
+    },
+    "steer": {
+      "range": [
+        1,
+        90
+      ],
+      "unit": "도",
+      "common": [
+        12,
+        20,
+        26
+      ]
+    },
+    "nth": {
+      "range": [
+        1,
+        10
+      ],
+      "unit": "번째",
+      "common": [
+        2,
+        3
+      ]
+    },
+    "gap": {
+      "range": [
+        0,
+        10
+      ],
+      "unit": "초",
+      "common": [
+        1,
+        1.5
+      ]
+    },
+    "cm": {
+      "range": [
+        0,
+        60
+      ],
+      "unit": "cm",
+      "common": [
+        5,
+        10,
+        15,
+        25
+      ]
+    },
+    "deg": {
+      "range": [
+        1,
+        360
+      ],
+      "unit": "도",
+      "common": [
+        45,
+        90,
+        180
+      ]
+    },
+    "lanes": {
+      "range": [
+        0,
+        5
+      ],
+      "unit": "차선 폭",
+      "common": [
+        1,
+        1.2
+      ]
+    }
+  },
+  "switches": {
+    "SPEED": {
+      "range": [
+        0,
+        1
+      ],
+      "common": [
+        0.6,
+        0.8,
+        0.95
+      ]
+    },
+    "STEER_MAX": {
+      "range": [
+        1,
+        90
+      ],
+      "common": [
+        12,
+        20,
+        26
+      ],
+      "none": true
+    },
+    "LANE_POINTS": {
+      "choices": [
+        "pairs",
+        "bands"
+      ]
+    },
+    "PERSON_AT": {
+      "range": [
+        0.4,
+        0.95
+      ],
+      "common": [
+        0.5,
+        0.55,
+        0.6
+      ],
+      "none": true
+    },
+    "PERSON_RESUME_DELAY": {
+      "range": [
+        0,
+        10
+      ],
+      "common": [
+        1,
+        2,
+        3
+      ]
+    },
+    "PERSON_MIN_STOP": {
+      "range": [
+        0,
+        10
+      ],
+      "common": [
+        1,
+        2,
+        3
+      ]
+    },
+    "PERSON_MAX_WAIT": {
+      "range": [
+        0,
+        60
+      ],
+      "common": [
+        5,
+        10
+      ],
+      "none": true
+    },
+    "REFLECT_MOTION_ON": {
+      "bool": true
+    },
+    "STOP_POINTS_ON": {
+      "bool": true
+    },
+    "SLOWDOWN_ON": {
+      "bool": true
+    },
+    "JUNCTION_TRACK_ASSIST": {
+      "bool": true
+    },
+    "RED_BACK_ON": {
+      "bool": true
+    },
+    "PERSON_ON": {
+      "bool": true
+    },
+    "PERSON_IN_LANE": {
+      "bool": true
+    },
+    "PERSON_ANY": {
+      "bool": true
+    }
   }
 }

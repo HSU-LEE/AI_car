@@ -3,7 +3,7 @@
   "displayName": "AICAR course.py",
   "description": "course.py 도움말, 옵션 자동완성, 코스 검사",
   "publisher": "aicar",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "engines": {
     "vscode": "^1.80.0"
   },

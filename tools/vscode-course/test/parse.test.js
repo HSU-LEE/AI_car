@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
-const { splitTop, tupleNames, parseCourse, callContext, paramAt } = require("../src/parse");
+const { splitTop, tupleNames, parseCourse, callContext, courseItemAt, switchAt, paramAt } = require("../src/parse");
 const { valueKey, valueList, signature, DOCS } = require("../src/model");
 
 const SAMPLE = fs.readFileSync(path.join(__dirname, "fixtures", "course_sample.py"), "utf8");
@@ -107,4 +107,23 @@ test("speed: parsing the real course.py and a context lookup stay fast", () => {
   callContext(text, text.length);
   const ms = Number(process.hrtime.bigint() - t0) / 1e6 / 20;
   assert.ok(ms < 50, `${ms.toFixed(1)} ms`);
+});
+
+test("courseItemAt: only directly in the COURSE list, at the start of an item", () => {
+  const item = (src) => { const i = src.indexOf("|"); return courseItemAt(src.slice(0, i) + src.slice(i + 1), i); };
+  assert.ok(item(`COURSE = _flat([\n    go(),\n    fo|`));
+  assert.strictEqual(item(`COURSE = _flat([\n    fo|`).start, 21);
+  assert.ok(item(`COURSE = [\n    |`));
+  assert.strictEqual(item(`OTHER = [\n    fo|`), null, "another list");
+  assert.strictEqual(item(`COURSE = _flat([\n    go(|`), null, "inside a call");
+  assert.strictEqual(item(`COURSE = _flat([\n    go() + |`), null, "not the start of an item");
+  assert.strictEqual(item(`COURSE = _flat([\n    # fo|`), null, "in a comment");
+});
+
+test("switchAt: NAME = value at the start of a line", () => {
+  const sw = (src) => { const i = src.indexOf("|"); return switchAt(src.slice(0, i) + src.slice(i + 1), i); };
+  assert.deepStrictEqual(sw(`x\nSPEED = 0.|`), { name: "SPEED", start: 10 });
+  assert.strictEqual(sw(`x\n    SPEED = |`), null, "indented: not a top-level switch");
+  assert.strictEqual(sw(`x\nspeed = |`), null, "lower case");
+  assert.strictEqual(sw(`go(SPEED = |`), null, "not at the line start");
 });

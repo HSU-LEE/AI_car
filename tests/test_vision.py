@@ -4452,11 +4452,14 @@ def test_start_button():
         def close(self): pass
 
     made = []
+    waits_enter = [False]       # The course is at a next() step.
 
     class FakeDriver:
         def __init__(self, *a, **k):
             self.ticks, self.done, self.hold_banner = [], False, None
-            self.course = types.SimpleNamespace(lane_side=lambda now: None, course=[], label=lambda: "1", status=lambda now: "", following=lambda: False)
+            self.entered = 0
+            self.course = types.SimpleNamespace(lane_side=lambda now: None, course=[], label=lambda: "1", status=lambda now: "", following=lambda: False,
+                                                waiting_enter=lambda: waits_enter[0], press_enter=self.enter)
             class Detect:
                 left = right = [None] * lf.SLICES
                 gap_y = None
@@ -4467,6 +4470,8 @@ def test_start_button():
             self.det = self.junction = self.light = None
             self.speed, self.edge = 0.5, False
             made.append(self)
+        def enter(self):
+            self.entered += 1
         def tick(self, frame, now, show=False):
             self.ticks.append((cam.n, now))
             if cam.n == 140:
@@ -4581,6 +4586,35 @@ def test_start_button():
     check("press_stop: no course frame from the press until the resume", not any(110 <= n < 131 for n in ran), [n for n in ran if 105 <= n <= 135])
     check("press_stop: motor 0 on the frame of the press", all(v == 0 for n, v in press_car.cmds if 110 <= n < 131) and any(n == 110 for n, _ in press_car.cmds))
     check("resumed after the last press", any(n > 131 for n in ran))
+
+    # At a next() step the button is the Enter key: the course goes on (no pause), and its release does nothing more.
+    made.clear()
+    script.clear()
+    script.update({20: "down", 21: "tap", 60: "down", 62: "tap"})
+    cam.n = 0
+    enter_car = FakeCar()
+    waits_enter[0] = True
+    saved = (car_mod.Car, lf.open_camera, lf.Driver, lf.load_person, sb.ButtonReader, sys.argv, lf.COURSE, sb.load_settings)
+    lf.COURSE = [follow(until="junction"), finish()]
+    car_mod.Car = lambda: enter_car
+    lf.open_camera = lambda locked=True: cam
+    lf.Driver = FakeDriver
+    lf.load_person = lambda path=None: None
+    sb.ButtonReader = FakeReader
+    sb.load_settings = lambda path=None: dict(sb.DEFAULTS, sweep=False, press_stop=True, led=False)
+    sys.argv = ["lane_follow.py", "--drive", "--no-stream", "--no-log", "--button", "on"]
+    try:
+        with quiet():
+            lf.main()
+    except SystemExit:
+        pass
+    finally:
+        (car_mod.Car, lf.open_camera, lf.Driver, lf.load_person, sb.ButtonReader, sys.argv, lf.COURSE, sb.load_settings) = saved
+        waits_enter[0] = False
+    d = made[0] if made else None
+    ran = [n for n, _ in d.ticks] if d else []
+    check("next(): a press is Enter, the drive goes on without a pause", d is not None and d.entered == 1 and any(60 <= n <= 70 for n in ran),
+          (d and d.entered, [n for n in ran if 55 <= n <= 70][:4]))
 
     # Ctrl+C (or aicar stop) while the camera opens: a clean stop that releases the motor, not a traceback.
     closed = []
@@ -4716,6 +4750,7 @@ def test_course_docs():
     check("every public course action is in docs.json", res["missing_functions"] == [], res["missing_functions"])
     check("every course option is in docs.json", res["missing_options"] == [], res["missing_options"])
     check("docs.json describes no action that is gone", res["stale_functions"] == [], res["stale_functions"])
+    check("docs.json number ranges and switches match course.py", res["bad_values"] == [], res["bad_values"])
 
 
 def main():

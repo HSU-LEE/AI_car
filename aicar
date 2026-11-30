@@ -231,6 +231,46 @@ cmd_fetch_log() {
     tr '\r' '\n' < "$LOGS/$name/out.log" | grep -a -E '^\[|done\]|warning|error|Error|Traceback|Stopped|Course done|Motor' | grep -a -v '^$' | tail -n 60
 }
 
+AUTOSTART_UNIT=/etc/systemd/system/aicar-drive.service
+
+cmd_autostart() {
+    # The drive starts by itself when the car powers on and waits for the start button: no laptop needed.
+    # The button is always on here (--button on), so the car never drives at boot without a press.
+    case "${1:-status}" in
+        on)
+            cmd_push >/dev/null || exit 1
+            run "cat <<'UNIT' | sudo tee $AUTOSTART_UNIT >/dev/null
+[Unit]
+Description=AICAR drive at power on (waits for the start button)
+After=multi-user.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/$REMOTE
+ExecStart=/home/pi/$REMOTE/venv/bin/python -u lane_follow.py --drive --button on
+ExecStartPost=/bin/sh -c 'echo \$MAINPID > /home/pi/$REMOTE/drive.pid'
+StandardOutput=append:/home/pi/$REMOTE/drive.log
+StandardError=append:/home/pi/$REMOTE/drive.log
+KillSignal=SIGINT
+TimeoutStopSec=8
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload && sudo systemctl enable aicar-drive.service" &&
+                green "Autostart ON: from the next power-on the car waits for the start button by itself. Off: aicar autostart off" ;;
+        off)
+            run "sudo systemctl disable --now aicar-drive.service 2>/dev/null; sudo rm -f $AUTOSTART_UNIT; sudo systemctl daemon-reload" &&
+                green "Autostart OFF: drives start from the Mac again (aicar go)" ;;
+        status)
+            if run "systemctl is-enabled aicar-drive.service >/dev/null 2>&1"; then
+                green "Autostart ON (drive waits for the button at power on)"
+            else echo "Autostart OFF (start with aicar go)"; fi ;;
+        *)  die "Usage: aicar autostart on|off|status" ;;
+    esac
+}
+
 LED_RULE=/etc/udev/rules.d/99-aicar-led.rules
 
 cmd_led() {
@@ -541,6 +581,7 @@ AICAR commands  (in a Mac terminal: aicar <command>)
          press-stop on|off   while driving, pressing stops the car at once (off: only when let go)
          led-test            show every LED pattern once with its name
   led setup|undo         one-time: let the drive switch the green LED (a udev rule on the Pi), or take that back
+  autostart on|off|status   start the drive at power on, waiting for the start button: drive with no laptop at all
          test [seconds]      print presses and the state they lead to (motor does not move)
   course                 edit the course (course.py) on the Mac, then aicar push
                          LANE_POINTS: "pairs" fits both lane lines as one pair (steadier), "bands" the band points as before.
@@ -649,6 +690,7 @@ case "$cmd" in
     replay)      cmd_replay "$@" ;;
     end-report)  cmd_end_report "$@" ;;
     led)         cmd_led "$@" ;;
+    autostart)   cmd_autostart "$@" ;;
     clean-runs)  cmd_clean_runs "$@" ;;
 
     wifi)        cmd_wifi ;;

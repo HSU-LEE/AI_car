@@ -141,7 +141,8 @@ menu_auto() {
         '-' \
         '#준비' \
         '8|코스 편집|course.py 열기, 저장 후 u로 올리기|$A course' \
-        '9|버튼 · LED 설정|버튼 출발, 꾹 누르기, 조향 확인, 초록 LED|menu_button'
+        '9|버튼 · LED 설정|버튼 출발, 꾹 누르기, 조향 확인, 초록 LED|menu_button' \
+        'a|전원 켜면 자동 대기|노트북 없이 버튼만으로 출발 (파이 설정)|$A autostart; v=$(ask_pick "on, off, 엔터 = 그대로: " keep on off keep) && [ "$v" != keep ] && confirm "파이 부팅 설정을 바꿀까요?" && $A autostart "$v"'
 }
 
 menu_button() {

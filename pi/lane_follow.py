@@ -4718,6 +4718,14 @@ def main():
                             led.set_state(WAIT)
                         print(f"\n[button] {ev} -> steering check cancelled: {NAMES[ctl.state]}", flush=True)
                         continue
+                    if ev == "down" and ctl.state == RUN and not sweep and driver.course.waiting_enter():
+                        # next(): the button is the Enter key, so the course goes on with no laptop. Its release does nothing more.
+                        driver.course.press_enter()
+                        ctl.swallow = True
+                        if led:
+                            led.show("resume")
+                        print("\n[button] down -> Enter (next)", flush=True)
+                        continue
                     act = ctl.handle(ev)
                     led_feedback(led, ev, act, ctl.state)
                     if act is None:
