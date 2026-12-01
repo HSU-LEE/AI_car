@@ -1,8 +1,4 @@
 {
   // pi/ 폴더의 모듈(lane_follow 등)을 찾을 수 있게
-  "python.analysis.extraPaths": ["pi"],
-  // 자동완성 목록에서 코스 스니펫을 위쪽에 보여 줌
-  "[python]": {
-    "editor.snippetSuggestions": "top"
-  }
+  "python.analysis.extraPaths": ["pi"]
 }

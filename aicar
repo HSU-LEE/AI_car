@@ -147,13 +147,18 @@ cmd_track() {
 }
 
 cmd_config() {
+    # Every setting in one place: what the Pi keeps, what this Mac keeps, and the switches in the code.
     run "cd ~/$REMOTE && echo '[calib.json] servo calibration (motor_min is not read; the lowest speed is MOTOR_MIN in lane_follow.py)'; cat calib.json 2>/dev/null || echo '  (none)'; echo
-         echo '[vision.json] lines/camera'; cat vision.json 2>/dev/null || echo '  (none - automatic)'; echo"
+         echo '[vision.json] lines/camera'; cat vision.json 2>/dev/null || echo '  (none - automatic)'; echo
+         echo '[start button / LED] (button.json; change: aicar button ...)'; $PY start_button.py show 2>/dev/null | sed 's/^/  /'
+         if [ -w /sys/class/leds/ACT/trigger ]; then echo '  LED permission: set'; else echo '  LED permission: not set (aicar led setup)'; fi
+         if systemctl is-enabled aicar-drive.service >/dev/null 2>&1; then echo '  autostart: ON (waits for the button at power on)'; else echo '  autostart: OFF (start with aicar go)'; fi; echo"
+    bold "[this Mac]"
+    if drive_log_on; then echo "  drive log: ON (every drive keeps one)"; else echo "  drive log: OFF"; fi
     bold "[course.py switches] (edit pi/course.py on the Mac, then aicar push)"
-    grep -E '^(JUNCTION_TRACK_ASSIST|LANE_POINTS|STEER_MAX|SPEED|SLOWDOWN_ON|REFLECT_MOTION_ON|STOP_POINTS_ON|RED_BACK_ON) ' \
-        "$CODE/course.py" | sed 's/^/  /'
+    sed -n '1,/^def /p' "$CODE/course.py" | grep -E '^[A-Z][A-Z0-9_]* *=' | grep -vE '^(EVENTS|SIDES|STYLES|OPTIONS) ' | sed 's/^/  /'
     bold "[lane_follow.py main settings] (edit pi/lane_follow.py on the Mac, then aicar push)"
-    grep -E '^(BASE_SPEED|MIN_SPEED|KP|KH|KD|SMOOTH|AUTO_STEER_MAX|STEER_RATE|ROI_TOP|LINE_MODE|LENS_POSITION|JUNCTION_Y|EDGE_STOP_Y|AUTO_TRIM) ' \
+    grep -E '^(BASE_SPEED|MIN_SPEED|KP|KH|KD|SMOOTH|AUTO_STEER_MAX|STEER_RATE|STEER_SLOWDOWN|ROI_TOP|LINE_MODE|LENS_POSITION|JUNCTION_Y|EDGE_STOP_Y|AUTO_TRIM) ' \
         "$CODE/lane_follow.py" | sed 's/^/  /'
     bold "[car.py steering]"
     grep -E '^(STEER_LIMIT|STEER_SCALE|STEER_INVERT|SERVO_PIN|MOTOR_PWM)' "$CODE/car.py" | sed 's/^/  /'
@@ -233,13 +238,9 @@ cmd_fetch_log() {
 
 AUTOSTART_UNIT=/etc/systemd/system/aicar-drive.service
 
-cmd_autostart() {
-    # The drive starts by itself when the car powers on and waits for the start button: no laptop needed.
-    # The button is always on here (--button on), so the car never drives at boot without a press.
-    case "${1:-status}" in
-        on)
-            cmd_push >/dev/null || exit 1
-            run "cat <<'UNIT' | sudo tee $AUTOSTART_UNIT >/dev/null
+autostart_unit() {
+    # The service text, the same for install (on) and for the check. $MAINPID is filled in by systemd.
+    cat <<UNIT
 [Unit]
 Description=AICAR drive at power on (waits for the start button)
 After=multi-user.target
@@ -258,7 +259,25 @@ Restart=no
 [Install]
 WantedBy=multi-user.target
 UNIT
-sudo systemctl daemon-reload && sudo systemctl enable aicar-drive.service" &&
+}
+
+cmd_autostart() {
+    # The drive starts by itself when the car powers on and waits for the start button: no laptop needed.
+    # The button is always on here (--button on), so the car never drives at boot without a press.
+    local unit
+    unit=$(autostart_unit | base64 | tr -d '\n')      # Sent as one word: no quoting can go wrong on the way.
+    case "${1:-status}" in
+        check)
+            # Read only: systemd checks the text, and the files it starts must be there. Nothing is installed.
+            cmd_push >/dev/null || exit 1
+            run "echo $unit | base64 -d > /tmp/aicar-drive.service &&
+                 systemd-analyze verify /tmp/aicar-drive.service && test -x /home/pi/$REMOTE/venv/bin/python &&
+                 test -f /home/pi/$REMOTE/lane_follow.py; r=\$?; rm -f /tmp/aicar-drive.service; exit \$r" &&
+                green "Autostart service: checked, no problems (not installed: aicar autostart on)" ;;
+        on)
+            cmd_push >/dev/null || exit 1
+            run "echo $unit | base64 -d | sudo tee $AUTOSTART_UNIT >/dev/null &&
+                 sudo systemd-analyze verify $AUTOSTART_UNIT && sudo systemctl daemon-reload && sudo systemctl enable aicar-drive.service" &&
                 green "Autostart ON: from the next power-on the car waits for the start button by itself. Off: aicar autostart off" ;;
         off)
             run "sudo systemctl disable --now aicar-drive.service 2>/dev/null; sudo rm -f $AUTOSTART_UNIT; sudo systemctl daemon-reload" &&
@@ -267,7 +286,7 @@ sudo systemctl daemon-reload && sudo systemctl enable aicar-drive.service" &&
             if run "systemctl is-enabled aicar-drive.service >/dev/null 2>&1"; then
                 green "Autostart ON (drive waits for the button at power on)"
             else echo "Autostart OFF (start with aicar go)"; fi ;;
-        *)  die "Usage: aicar autostart on|off|status" ;;
+        *)  die "Usage: aicar autostart on|off|status|check" ;;
     esac
 }
 
@@ -468,9 +487,12 @@ autonomous() {
     drive_log_on || args+=(--no-log)
     run "$DRIVING" && die "A drive is already running. View: aicar log   Stop: aicar stop"
     cmd_push || exit 1
+    # Each option quoted for the Pi's shell: a value with spaces or ; $ ( ) stays one option and runs nothing.
+    local quoted=""
+    [ ${#args[@]} -gt 0 ] && quoted=$(printf '%q ' "${args[@]}")
     # Run in the background on the Pi so driving continues if the Mac disconnects. Output is ~/aicar/drive.log.
     run "cd ~/$REMOTE || exit 1
-         nohup setsid $PY -u lane_follow.py $drive ${args[*]:-} > drive.log 2>&1 < /dev/null &
+         nohup setsid $PY -u lane_follow.py $drive $quoted > drive.log 2>&1 < /dev/null &
          echo \$! > drive.pid"
     open_stream
     cmd_log
@@ -581,7 +603,8 @@ AICAR commands  (in a Mac terminal: aicar <command>)
          press-stop on|off   while driving, pressing stops the car at once (off: only when let go)
          led-test            show every LED pattern once with its name
   led setup|undo         one-time: let the drive switch the green LED (a udev rule on the Pi), or take that back
-  autostart on|off|status   start the drive at power on, waiting for the start button: drive with no laptop at all
+  autostart on|off|status|check   start the drive at power on, waiting for the start button: drive with no laptop at all.
+                         check: let systemd check the service on the Pi without installing it
          test [seconds]      print presses and the state they lead to (motor does not move)
   course                 edit the course (course.py) on the Mac, then aicar push
                          LANE_POINTS: "pairs" fits both lane lines as one pair (steadier), "bands" the band points as before.
@@ -619,6 +642,7 @@ AICAR commands  (in a Mac terminal: aicar <command>)
   fetch-log [name|latest]   bring a drive log to the Mac and show what each action did and how it ended
   drive-log [on|off|toggle] keep a log of every drive or not (on by default). With nothing: show which
   fetch [name|latest]    fetch a recording into the Mac runs/ folder
+  timing [frames]        where each frame's time goes on the Pi: camera, detection, the browser view (motor and servo not touched)
   end-report [N]         where each cm= action really ended in the last N drives (5 by default): target, cm at the end, error, speed
   replay [name|latest] [--set K=V]   re-analyse a recording on the Mac and open the video
   clean-runs [N]         delete Pi recordings except the last N (5 by default)
@@ -689,6 +713,10 @@ case "$cmd" in
     button)      cmd_button "$@" ;;
     replay)      cmd_replay "$@" ;;
     end-report)  cmd_end_report "$@" ;;
+    timing)      [[ "${1:-120}" =~ ^[0-9]+$ ]] || die "Usage: aicar timing [frames]"
+                 run "$DRIVING" && die "A drive is running and holds the camera. aicar stop first"
+                 cmd_push >/dev/null || exit 1
+                 run "$(in_dir "$PY -u frame_timing.py ${1:-120}")" ;;
     led)         cmd_led "$@" ;;
     autostart)   cmd_autostart "$@" ;;
     clean-runs)  cmd_clean_runs "$@" ;;

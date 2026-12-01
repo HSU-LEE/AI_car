@@ -27,9 +27,11 @@ else
     echo "Drive program stopped"
 fi
 
-# A killed drive cannot hand the green LED back (start button display): give it back to SD card activity.
+# A killed drive cannot hand the green LED back (start button display): give it back what it had (saved by
+# start_button.StatusLed), only if it is still taken over ("none").
+old=$(cat /tmp/aicar-led-trigger 2>/dev/null); old=${old:-mmc0}
 for l in /sys/class/leds/ACT /sys/class/leds/led0; do
-    [ -w "$l/trigger" ] && echo mmc0 > "$l/trigger" 2>/dev/null
+    [ -w "$l/trigger" ] && grep -q '\[none\]' "$l/trigger" && echo "$old" > "$l/trigger" 2>/dev/null
 done
 
 # If the process was killed, grab the motor pins again and stop them.

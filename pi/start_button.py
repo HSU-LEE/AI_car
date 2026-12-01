@@ -1,7 +1,8 @@
 """Start button on GPIO21 (pin 40, the other side to GND pin 39).
 
 A short press starts the drive, pauses it, or resumes it. Holding it for hold_sec puts the car back to waiting for a start.
-A fresh start first turns the front wheels left, right and back to center (the steering check); a press during it cancels.
+A fresh start first turns the front wheels left, right and back to center (the steering check). A short press during it
+does nothing (an extra tap must not cancel the start); holding the button 1 s cancels it.
 With press_stop, a press while driving stops the motor the moment it goes down. The Pi's green LED shows the state:
 off waiting, blinking for the check, on while the course runs, two blinks every 2 s paused, and a count while held.
 Settings live in button.json next to this file on the Pi, so they hold without the Mac. aicar push leaves *.json alone.
@@ -214,6 +215,8 @@ class StartControl:
         self.state, self.fresh = WAIT, True
 
 
+LED_SAVED = Path("/tmp/aicar-led-trigger")    # The LED's own trigger, kept for aicar stop (stop_all.sh) after a killed drive.
+LED_DEFAULT = "mmc0"            # A Pi 4's green LED out of the box: SD card activity.
 LED_NAMES = ("ACT", "led0")      # The green LED on a Pi 4: ACT on current Raspberry Pi OS, led0 on older ones.
 LED_DIR = Path("/sys/class/leds")
 SWEEP = "SWEEP"                  # Not a StartControl state: the steering check, shown on the LED.
@@ -242,8 +245,8 @@ class StatusLed:
     Needs write access to the LED (aicar led setup). Without it, nothing is shown and the drive goes on (ok is False).
     close() gives the LED back to what it did before (normally SD card activity)."""
 
-    def __init__(self, base=LED_DIR, names=LED_NAMES, clock=time.monotonic):
-        self.clock = clock
+    def __init__(self, base=LED_DIR, names=LED_NAMES, clock=time.monotonic, saved=LED_SAVED):
+        self.clock, self.saved = clock, saved
         self.dir = next((base / n for n in names if (base / n).exists()), None)
         self.ok, self.error, self.old_trigger = False, None, None
         self.state, self.flash, self.flash_t, self.held = WAIT, None, 0.0, False
@@ -255,7 +258,17 @@ class StatusLed:
             return
         try:
             text = (self.dir / "trigger").read_text()
-            self.old_trigger = text[text.index("[") + 1:text.index("]")] if "[" in text else None
+            current = text[text.index("[") + 1:text.index("]")] if "[" in text else None
+            if current in (None, "none"):       # Left so by a drive that was killed: not the LED's own setting.
+                try:
+                    current = Path(saved).read_text().strip() or LED_DEFAULT
+                except OSError:
+                    current = LED_DEFAULT
+            self.old_trigger = current
+            try:
+                Path(saved).write_text(current + "\n")
+            except OSError:
+                pass
             (self.dir / "trigger").write_text("none")
             self._write(0)
             self.ok = True

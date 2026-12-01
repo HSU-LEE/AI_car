@@ -24,11 +24,8 @@ import argparse
 import ast
 import collections
 import hashlib
-import hmac
 import json
 import queue
-import secrets
-import select
 import shutil
 import signal
 import sys
@@ -46,6 +43,10 @@ from person import AnyFigure, PERSON_FILE, PHOTO_DIR, PersonDetector, PersonWatc
 import landmarks
 from overlay import Canvas, as_draw
 from safe_io import read_json, write_json
+from web_view import WEB_KEY_FILE, KeyInbox, Stream, web_key
+
+# The browser view moved to web_view.py; these stay reachable as lane_follow.X for the tools and tests.
+WEB_VIEW = (WEB_KEY_FILE, KeyInbox, Stream, web_key)
 PERSON_IN_LANE = getattr(_course, "PERSON_IN_LANE", False)      # Same for this one.
 PERSON_LANE_MARGIN = 0.05   # PERSON_IN_LANE: a figure's center may be this far outside a lane line, as a share of the lane width, for one standing on the line.
 PERSON_ANY = getattr(_course, "PERSON_ANY", False)      # A course saved with an older run has no such line, and looked only for the registered figure.
@@ -364,7 +365,7 @@ def calibration_note(path=None, today=None):
             + ("" if age in ("today", "?") else ". Light and place change: calibrate again at a new venue"))
 
 
-def course_problem(course, start=1, no_stream=False):
+def course_problem(course, start=1, no_stream=False, button=False):
     """Why this course cannot be driven as it is, or None. Checked before the motor and the camera are opened."""
     if not 1 <= start <= max(len(course), 1):
         return f"--start {start}: the course has steps 1 to {len(course)}"
@@ -375,8 +376,8 @@ def course_problem(course, start=1, no_stream=False):
                 "Register: aicar stoppoint")
     if XWALK_MODEL is None and any(s.get("until") in ("_crosswalk", "_crossed") for s in course):
         return "_to_crosswalk / _pass_crosswalk need a registered crosswalk: aicar crosswalk (menu: register crosswalk)"
-    if no_stream and any(s.get("until") == "enter" for s in course):
-        return "a course with next() needs the web page (leave out --no-stream)"
+    if no_stream and not button and any(s.get("until") == "enter" for s in course):
+        return "a course with next() needs the web page (leave out --no-stream) or the start button (--button on)"
     return None
 
 
@@ -888,7 +889,18 @@ class LaneDetector:
         """Edge steepness of blob i: 90th percentile edge gradient over its contrast with the floor around it. None if it cannot be measured.
 
         Tape has crisp edges (about 0.37-0.5). A ceiling-light reflection on a glossy mat fades out softly (about 0.18-0.33).
+        Inside a detection each blob is measured once per frame: the reflection and crosswalk tests ask for the same ones.
         """
+        cache = getattr(self, "_sharp_cache", None)
+        if cache is not None:
+            key = ("sharp", id(comps[1]), int(i))
+            hit = cache.get(key)
+            if hit is None or hit[0] is not comps[1]:      # The same label picture, not a new one at a reused address.
+                hit = cache[key] = (comps[1], self._blob_sharpness(roi, comps, i))
+            return hit[1]
+        return self._blob_sharpness(roi, comps, i)
+
+    def _blob_sharpness(self, roi, comps, i):
         _, labels, stats, _ = comps
         H, W = labels.shape
         x, y, w, h, _ = stats[i]
@@ -2975,642 +2987,6 @@ def speed_for(angle, base):
     return base - (base - MIN_SPEED) * ratio
 
 
-WEB_KEY_FILE =VISION_FILE.with_name("web_key.json")
-
-
-def web_key():
-    """Secret for sending keys from the web page, made once and kept on the Pi. aicar puts it in the address it opens."""
-    try:
-        return json.loads(WEB_KEY_FILE.read_text())
-    except (OSError, ValueError):
-        key = secrets.token_urlsafe(16)
-        write_json(WEB_KEY_FILE, key, backup=False, mode=0o600)
-        return key
-
-
-class KeyInbox:
-    """Keys typed on the web page, waiting for the running program. Keys only: the page can run nothing else on the car."""
-
-    def __init__(self):
-        self.pending = collections.deque(maxlen=64)     # A program that reads none keeps only the newest.
-
-    def add(self, text):
-        self.pending.extend(c for c in text if " " <= c <= "~" or c in "\n\r\x03")
-
-    def take(self):
-        """Keys typed since the last call. Ctrl+C acts as it does in a terminal, so each program's existing clean exit runs."""
-        keys = ""
-        while self.pending:
-            keys += self.pending.popleft()
-        if "\x03" in keys:
-            raise KeyboardInterrupt
-        return keys
-
-
-class Stream:
-    """Send the debug view to a browser, and take keys from it for the running program (self.keys).
-
-    The page fetches the latest view one at a time (/frame.bin): the camera picture as JPEG plus the drawing commands
-    (overlay.Canvas), which the browser paints itself. The Pi draws nothing and encodes only the plain picture.
-    If Wi-Fi drops briefly or the program restarts, the page reconnects on its own, and a slow client always gets the latest view with none queued up.
-    Encoding runs on the browser request thread, not the main loop, and only while someone is watching (not while the page is paused or hidden).
-    """
-
-    PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>__TITLE__</title>
-<style>
-:root{--bg:#000;--panel:#161616;--line:#2a2a2a;--g:#50e650;--txt:#f0f0f0;--dim:#969696;--off:#373737;--red:#ff4040;--amb:#ffc83c;
- --ok:#50e650;--bad:#ff4040;--warn:#ffb020}
-*{box-sizing:border-box} html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--txt);font:14px -apple-system,"Apple SD Gothic Neo",sans-serif;display:flex;flex-direction:column}
-header{display:flex;align-items:center;gap:10px;padding:8px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
-.logo{color:#fff;font-weight:700;font-size:15px}
-#st{display:flex;align-items:center;gap:6px;color:#aaa;font-size:13px;margin-left:auto}
-#dot{width:10px;height:10px;border-radius:50%;background:#666}
-.tools{display:flex;gap:6px}
-button{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:5px 10px;font:inherit;font-size:13px;cursor:pointer}
-button:hover{border-color:#555} button.on{border-color:var(--warn);color:var(--warn)}
-kbd{font:11px ui-monospace,monospace;color:var(--dim);margin-left:4px}
-main{flex:1;min-height:0;display:flex}
-.wrap{position:relative;flex:1;min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;background:#000}
-#v{display:block;width:100%;height:100%;object-fit:contain}
-#msg{position:absolute;inset:0;display:none;align-items:center;justify-content:center;z-index:3;
- background:rgba(0,0,0,.55);color:#fff;font-size:18px;font-weight:600;text-align:center;padding:16px}
-#paused{position:absolute;top:10px;left:10px;display:none;background:rgba(0,0,0,.7);color:var(--warn);z-index:2;
- border:1px solid var(--warn);border-radius:6px;padding:4px 10px;font-weight:600}
-#alert{position:absolute;top:10px;left:50%;transform:translateX(-50%);display:none;z-index:2;max-width:92%;color:#fff;
- padding:7px 16px;border-radius:4px;font-weight:700;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.92}
-#drag{position:absolute;display:none;border:2px solid var(--ok);background:rgba(60,220,60,.15);pointer-events:none}
-.wrap.drag{cursor:crosshair;touch-action:none} .wrap.drag #v{user-select:none;-webkit-user-select:none}
-#toast{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.75);color:#fff;z-index:3;
- border-radius:6px;padding:6px 12px;opacity:0;transition:opacity .3s;pointer-events:none}
-aside{display:none;width:290px;flex:0 0 290px;flex-direction:column;background:var(--panel);overflow:auto}
-body.dash aside{display:flex}
-.sec{padding:10px 14px;border-bottom:1px solid var(--line)}
-.cap{display:flex;justify-content:space-between;color:var(--dim);font-size:12px;margin-bottom:4px}
-#title{color:#fff;font-size:18px;font-weight:700;margin:4px 0 2px}
-#until{color:var(--amb);font-size:12px}
-.two{display:flex;gap:14px} .two>div{flex:1;min-width:0}
-.big{font-size:18px;font-weight:600}
-.bar{position:relative;height:8px;background:#464646;margin-top:5px}
-.bar i{position:absolute;top:0;bottom:0;left:0;background:var(--g)}
-.bar.thin{height:3px;margin-top:8px} .bar.thin i{background:var(--dim)}
-.lanebar{position:relative;height:14px;margin:4px 0 2px;border-left:3px solid #288cff;border-right:3px solid #ff3c3c;background:#1f1f1f}
-.lanebar::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--g)}
-.lanebar b{position:absolute;top:2px;width:10px;height:10px;margin-left:-5px;border-radius:50%;background:#fff;transition:left .1s linear}
-.bar.mid i{background:#50c8ff} .bar.mid::before{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:#fff;z-index:1}
-#flags{display:grid;grid-template-columns:1fr 1fr;gap:4px}
-.flag{background:var(--off);color:var(--dim);font-size:11px;padding:3px 6px;border-radius:2px;display:flex;justify-content:space-between;white-space:nowrap;overflow:hidden}
-.flag.on{color:#fff} .flag.dark{color:#141414}
-.mini canvas{display:block;width:100%;aspect-ratio:4/3;background:#000;border:1px solid var(--line)}
-.mini .tag{display:block;margin-top:5px;font-weight:700;font-size:13px}
-.scr{position:relative;max-width:220px} .scr.none::after{content:"none";position:absolute;inset:0;display:flex;align-items:center;
- justify-content:center;color:#555;font-size:12px}
-#keys{display:flex;align-items:center;gap:8px;padding:8px 14px;border-top:1px solid var(--line);flex-wrap:wrap}
-#keys label{color:#fff;font-weight:600;font-size:13px} #kstate{color:var(--ok);font-size:12px} #keys small{color:var(--dim);flex:1 1 200px}
-@media (max-width:900px){main{flex-direction:column;overflow:auto} .wrap{flex:none;aspect-ratio:16/9} aside{width:100%;flex:none;overflow:visible}}
-@media (max-width:600px){kbd{display:none} .tools{width:100%} button{flex:1} #keys small{flex-basis:100%}}
-</style></head><body>
-<header><span class="logo">__TITLE__</span>
-<span id="st"><i id="dot"></i><span id="stt">connecting…</span></span>
-<span class="tools">
- <button id="bPause" title="pause / resume the view">Pause<kbd>Space</kbd></button>
- <button id="bSave" title="save the view as a photo">Save<kbd>S</kbd></button>
- <button id="bFull" title="full screen (double click too)">Full<kbd>F</kbd></button>
-</span></header>
-<main>
-<div class="wrap" id="wrap"><canvas id="v" width="0" height="0"></canvas><div id="alert"></div><div id="drag"></div><div id="paused">Paused</div>
-<div id="msg">Disconnected · reconnecting…</div><div id="toast"></div></div>
-<aside id="side">
- <div class="sec"><div class="cap"><span id="stepn">-</span><span id="el"></span></div><div id="title">-</div><div id="until"></div><div class="bar thin" id="limb"><i id="lim"></i></div></div>
- <div class="sec two"><div><div class="cap">SPEED</div><div class="big" id="spd">0.00</div><div class="bar"><i id="spdb"></i></div></div>
-  <div><div class="cap">STEER</div><div class="big" id="str">0°</div><div class="bar mid"><i id="strb"></i></div></div></div>
- <div class="sec"><div class="cap"><span>POSITION</span><span id="posv">-</span></div><div class="lanebar"><b id="pos"></b></div></div>
- <div class="sec"><div id="flags"></div></div>
- <div class="sec two">
-  <div class="mini"><div class="cap">LIGHT</div><div class="scr"><canvas id="mLight" width="160" height="120"></canvas></div><span class="tag" id="tLight">-</span></div>
-  <div class="mini" id="cPerson"><div class="cap">PERSON</div><div class="scr"><canvas id="mPerson" width="160" height="120"></canvas></div><span class="tag" id="tPerson">-</span></div>
- </div>
-</aside>
-</main>
-<div id="keys"><label id="klabel">Terminal keys</label>
-<button id="bEnter">Enter</button><button id="bStop">Ctrl+C</button><span id="kstate"></span><small>__KEYS_HELP__</small></div>
-<script>
-// Fetch the latest view one at a time: the camera picture (JPEG) and the drawing commands, painted here, not on the Pi.
-// On failure wait a moment and keep retrying (resumes by itself when the program restarts).
-const $ = id => document.getElementById(id);
-const cv = $("v"), ctx = cv.getContext("2d"), msg = $("msg"), dot = $("dot"), stt = $("stt"), wrap = $("wrap");
-let seq = -1, fails = 0, shown = [], paused = false, pausedAt = 0, drawn = false, wake = null;
-function status(ok, text) { dot.style.background = ok ? "var(--ok)" : "var(--bad)"; stt.textContent = text; }
-function toast(t) { const e = $("toast"); e.textContent = t; e.style.opacity = 1; clearTimeout(e.t); e.t = setTimeout(() => e.style.opacity = 0, 1500); }
-function timeout(ms) { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; }   // AbortSignal.timeout is missing on older Safari.
-function setPaused(p) {
-  paused = p; pausedAt = Date.now(); $("paused").style.display = p ? "block" : "none";
-  $("bPause").classList.toggle("on", p); $("bPause").firstChild.textContent = p ? "Resume" : "Pause";
-  if (!p && wake) wake();
-}
-function save() {
-  if (!drawn) return toast("No frame received yet");
-  const d = new Date(), z = n => String(n).padStart(2, "0");
-  const name = `aicar-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}.png`;
-  cv.toBlob(b => {
-    if (!b) return toast("Could not save the photo");
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(b); a.download = name;
-    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); toast("Photo saved: " + name);
-  }, "image/png");
-}
-// --- Painting the commands (overlay.py Canvas.payload). Coordinates are camera pixels, as the Pi drew them. ---
-const tint = document.createElement("canvas"), tctx = tint.getContext("2d");
-let tintData = null;
-const FONT = "Arial, Helvetica, sans-serif";
-function rgb(c) { return [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)]; }
-function seg(x0, y0, x1, y1, c, t) {
-  const o = t % 2 ? 0.5 : 0;
-  ctx.strokeStyle = c; ctx.lineWidth = t; ctx.lineCap = "round";
-  ctx.beginPath(); ctx.moveTo(x0 + o, y0 + o); ctx.lineTo(x1 + o, y1 + o); ctx.stroke();
-}
-function paint(ops, blobs) {
-  for (const o of ops) {
-    switch (o[0]) {
-      case "l": seg(o[1], o[2], o[3], o[4], o[5], o[6]); break;
-      case "r": {
-        const [, x0, y0, x1, y1, c, t] = o;
-        if (t < 0) { ctx.fillStyle = c; ctx.fillRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1); }
-        else { const f = t % 2 ? 0.5 : 0; ctx.strokeStyle = c; ctx.lineWidth = t; ctx.lineJoin = "miter"; ctx.strokeRect(x0 + f, y0 + f, x1 - x0, y1 - y0); }
-        break;
-      }
-      case "c": {
-        const [, x, y, r, c, t] = o;
-        ctx.beginPath(); ctx.arc(x + 0.5, y + 0.5, t < 0 ? r + 0.5 : r, 0, 2 * Math.PI);
-        if (t < 0) { ctx.fillStyle = c; ctx.fill(); } else { ctx.strokeStyle = c; ctx.lineWidth = t; ctx.stroke(); }
-        break;
-      }
-      case "t": {     // Fitted to the box OpenCV gave this text, so labels sit in their chips and right-aligned values line up.
-        const [, x, y, s, c, t, tw, th] = o;
-        ctx.font = `${t > 1 ? 700 : 500} ${Math.max(th / 0.716, 6)}px ${FONT}`;
-        const m = ctx.measureText(s).width;
-        if (!m) break;
-        ctx.save(); ctx.translate(x, y); ctx.scale(tw / m, 1); ctx.fillStyle = c; ctx.fillText(s, 0, 0); ctx.restore();
-        break;
-      }
-      case "a": {     // Same tips as cv2.arrowedLine.
-        const [, x0, y0, x1, y1, c, t, tip] = o;
-        seg(x0, y0, x1, y1, c, t);
-        const len = Math.hypot(x0 - x1, y0 - y1) * tip, ang = Math.atan2(y0 - y1, x0 - x1);
-        for (const k of [1, -1]) seg(x1, y1, Math.round(x1 + len * Math.cos(ang + k * Math.PI / 4)), Math.round(y1 + len * Math.sin(ang + k * Math.PI / 4)), c, t);
-        break;
-      }
-      case "p": {     // An open line through the points [x0, y0, x1, y1, ...].
-        const [, pts, c, t] = o;
-        if (pts.length < 4) break;
-        const f = t % 2 ? 0.5 : 0;
-        ctx.strokeStyle = c; ctx.lineWidth = t; ctx.lineCap = "round"; ctx.lineJoin = "round";
-        ctx.beginPath(); ctx.moveTo(pts[0] + f, pts[1] + f);
-        for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i] + f, pts[i + 1] + f);
-        ctx.stroke();
-        break;
-      }
-      case "d": { const [, x0, y, x1, c, dash, gap, t] = o; for (let x = x0; x < x1; x += dash + gap) seg(x, y, Math.min(x + dash, x1), y, c, t); break; }
-      case "m": {     // Line mask (np.packbits rows): its pixels in the color at alpha, the rest untouched.
-        const [, top, k, c, a, w, h] = o, bits = blobs[k];
-        if (!bits) break;     // A browser without DecompressionStream shows the view without the line tint.
-        if (tint.width !== w || tint.height !== h) { tint.width = w; tint.height = h; }
-        if (!tintData || tintData.width !== w || tintData.height !== h) tintData = tctx.createImageData(w, h);
-        else tintData.data.fill(0);       // Reused every frame instead of a new half-megabyte buffer.
-        const im = tintData, d = im.data, [r, g, b] = rgb(c), row = (w + 7) >> 3;
-        for (let y = 0, i = 0; y < h; y++) {
-          const base = y * row;
-          for (let x = 0; x < w; x++, i += 4) {
-            if ((bits[base + (x >> 3)] >> (7 - (x & 7))) & 1) { d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255; }
-          }
-        }
-        tctx.putImageData(im, 0, 0);
-        ctx.globalAlpha = a; ctx.drawImage(tint, 0, top); ctx.globalAlpha = 1;
-        break;
-      }
-      case "f": {     // A filled polygon [x0, y0, x1, y1, ...] at alpha.
-        const [, pts, c, a] = o;
-        if (pts.length < 6) break;
-        ctx.globalAlpha = a; ctx.fillStyle = c; ctx.beginPath(); ctx.moveTo(pts[0], pts[1]);
-        for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
-        ctx.closePath(); ctx.fill(); ctx.globalAlpha = 1;
-        break;
-      }
-      case "s": { const [, x0, y0, x1, y1, c, a] = o; ctx.globalAlpha = a; ctx.fillStyle = c; ctx.fillRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1); ctx.globalAlpha = 1; break; }
-    }
-  }
-}
-async function inflate(bytes) {
-  if (!window.DecompressionStream) return null;
-  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"))).arrayBuffer());
-}
-async function show(buf) {
-  const u8 = new Uint8Array(buf);
-  if (u8.length < 8 || String.fromCharCode(u8[0], u8[1], u8[2], u8[3]) !== "AIC1") throw new Error("bad view");
-  const n = new DataView(buf).getUint32(4), head = JSON.parse(new TextDecoder().decode(u8.subarray(8, 8 + n)));
-  let at = 8 + n;
-  const raw = head.blobs.map(len => { const b = u8.subarray(at, at + len); at += len; return b; });
-  const jpegs = new Set(head.pics.filter(p => typeof p[2] === "number").map(p => p[2]));
-  for (const k of Object.values(head.minis || {})) jpegs.add(k);
-  const blobs = await Promise.all(raw.map((b, k) => jpegs.has(k) ? createImageBitmap(new Blob([b], {type: "image/jpeg"})) : inflate(b)));
-  if (cv.width !== head.w || cv.height !== head.h) { cv.width = head.w; cv.height = head.h; }
-  for (const [x, w, src] of head.pics) {      // The camera pictures, and plain panels as their color.
-    if (typeof src === "number") ctx.drawImage(blobs[src], x, 0);
-    else { ctx.fillStyle = src; ctx.fillRect(x, 0, w, head.h); }
-  }
-  for (const [x, w, ops] of head.parts) {     // Each piece of a side-by-side view is clipped to its own area, as on the Pi.
-    ctx.save(); ctx.beginPath(); ctx.rect(x, 0, w, head.h); ctx.clip(); ctx.translate(x, 0);
-    paint(ops, blobs);
-    ctx.restore();
-  }
-  if (head.state) {
-    const m = {};
-    for (const [name, k] of Object.entries(head.minis || {})) m[name] = blobs[k];
-    dashboard(head.state, m);
-  }
-  for (const k of jpegs) blobs[k].close();
-  drawn = true;
-}
-// --- The drive dashboard: the Pi sends its values (head.state) and close-ups (head.minis), the page lays them out. ---
-function esc(t) { return String(t).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]); }
-const miniSeen = {};      // Last time each close-up had a picture: a lamp or a figure missed for a frame or two keeps its picture.
-function mini(id, bmp) {
-  const c = $(id), x = c.getContext("2d"), now = performance.now();
-  if (!bmp) {
-    if (now - (miniSeen[id] || -1e9) < 700) return;      // Keep the last one a moment, so it does not flicker.
-    c.parentElement.classList.add("none");
-    x.fillStyle = "#000"; x.fillRect(0, 0, c.width, c.height);
-    return;
-  }
-  miniSeen[id] = now;
-  c.parentElement.classList.remove("none");
-  x.fillStyle = "#000"; x.fillRect(0, 0, c.width, c.height);
-  // Fills the box (cover): a close-up cut at the frame edge is not 4:3, and black bands would make it look smaller.
-  const k = Math.max(c.width / bmp.width, c.height / bmp.height), w = bmp.width * k, h = bmp.height * k;
-  x.drawImage(bmp, (c.width - w) / 2, (c.height - h) / 2, w, h);
-}
-let piFps = null;
-function dashboard(S, minis) {
-  document.body.classList.add("dash");
-  piFps = S.fps;
-  const st = S.step;
-  $("stepn").textContent = `${st.i} / ${st.n}`;
-  $("el").textContent = st.el.toFixed(1) + "s" + (st.lim ? ` / ${st.lim}s` : "");
-  $("title").textContent = st.title;
-  $("limb").style.display = st.lim ? "" : "none";      // How much of the step's time limit is used.
-  if (st.lim) { $("lim").style.width = Math.min(100, 100 * st.el / st.lim).toFixed(1) + "%"; $("lim").style.background = st.el / st.lim > 0.85 ? "var(--amb)" : "var(--dim)"; }
-  $("until").textContent = st.lines.find(l => l.startsWith("until")) || st.lines[0] || "";
-  $("spd").textContent = S.speed.toFixed(2);
-  $("spd").style.color = S.speed > 0 ? "var(--txt)" : "var(--red)";
-  $("spdb").style.width = Math.min(100, 100 * S.speed / 0.6).toFixed(1) + "%";     // Same scale as the drawn panel.
-  $("spdb").style.background = S.speed > 0 ? "var(--g)" : "var(--red)";
-  const a = S.steer, f = Math.max(-1, Math.min(1, a / S.steer_max));
-  $("str").textContent = (a < -0.5 ? "L " : a > 0.5 ? "R " : "") + Math.abs(a).toFixed(0) + " deg";
-  Object.assign($("strb").style, {left: (50 + Math.min(0, f) * 50) + "%", width: Math.abs(f) * 50 + "%"});
-  // The car in its lane: offset -1 / +1 is the left / right edge of the position range (the steering unit).
-  const pos = $("pos");
-  if (S.lane) {
-    pos.style.display = ""; pos.style.left = (50 + 50 * Math.max(-1, Math.min(1, S.lane[0]))).toFixed(1) + "%";
-    pos.style.background = Math.abs(S.lane[0]) > 0.5 ? "var(--amb)" : "#fff";
-    $("posv").textContent = Math.abs(S.lane[0]) < 0.05 ? "center" : (S.lane[0] < 0 ? "left " : "right ") + Math.abs(S.lane[0]).toFixed(2);
-  } else { pos.style.display = "none"; $("posv").textContent = "lane lost"; }
-  // The status marks as in the drawn panel: colored only when on.
-  $("flags").innerHTML = S.flags.map(([n, on, c, v]) => {
-    const dark = on && parseInt(c.slice(1, 3), 16) + parseInt(c.slice(3, 5), 16) + parseInt(c.slice(5, 7), 16) > 380;
-    return `<div class="flag${on ? " on" : ""}${dark ? " dark" : ""}"${on ? ` style="background:${c}"` : ""}><span>${esc(n)}</span><span>${v == null ? "" : esc(v)}</span></div>`;
-  }).join("");
-  const al = $("alert");
-  if (S.banner) { al.textContent = S.banner[0]; al.style.background = S.banner[1]; al.style.display = "block"; }
-  else al.style.display = "none";
-  const L = S.light, lt = $("tLight");
-  lt.textContent = L.state ? L.state.toUpperCase() : "-";
-  lt.style.color = L.state === "red" ? "#ff2828" : L.state === "green" ? "#3cdc3c" : "var(--dim)";
-  mini("mLight", minis.light);
-  const P = S.person, pt = $("tPerson");
-  $("cPerson").style.display = P ? "" : "none";      // Figure detection off (PERSON_ON = False): nothing to show.
-  pt.textContent = P ? (P.state === "CLEAR" ? "-" : P.state) : "off";
-  pt.style.color = !P || P.state === "CLEAR" ? "var(--dim)" : P.state === "SEEN" ? "var(--amb)" : "var(--red)";
-  mini("mPerson", minis.person);
-}
-function full() { document.fullscreenElement ? document.exitFullscreen() : wrap.requestFullscreen?.(); }
-$("bPause").onclick = () => setPaused(!paused); $("bSave").onclick = save; $("bFull").onclick = full; wrap.ondblclick = full;
-// For a program that reads keys, keys pressed in this window go straight to it with no click. Otherwise only Ctrl+C goes, and the rest are view shortcuts.
-// Read by physical key (code), so w is w even with a Korean input method on.
-const KEY = "__KEY__", PROGRAM = "__PROGRAM__", CONFIRM = __CONFIRM__;      // An empty KEY is view only.
-const KEYS_TO_PROGRAM = __KEYS_TO_PROGRAM__ && !!KEY;
-const KEY_CODES = {Minus: ["-", "_"], Equal: ["=", "+"]};
-let keyQueue = Promise.resolve(), armed = null, armedAt = 0;
-function postKeys(text, ms) {
-  return fetch("/key", {method: "POST", body: text, signal: timeout(ms),
-                        headers: {"X-AICAR-Key": KEY, "X-AICAR-Program": PROGRAM}});
-}
-function sendKeys(text) {
-  if (!text) return;
-  keyQueue = keyQueue.then(() => postKeys(text, 1500)).then(r => {
-    if (r.status === 409) { location.reload(); return; }      // Another program started meanwhile: keys must not go to it.
-    if (!r.ok) throw new Error(r.status);
-  }).catch(() => toast("Could not send the key · the program may have stopped"));
-}
-async function sendStop() {     // Sent at once, without waiting for an earlier key, a few times until it gets through.
-  for (let i = 0; i < 5; i++) {
-    try {
-      if ((await postKeys("\\x03", 1000)).ok) { toast("Ctrl+C sent"); return; }
-    } catch (e) {}
-    await new Promise(ok => setTimeout(ok, 200));
-  }
-  toast("Could not send Ctrl+C · run aicar stop on the Mac");
-}
-function pressKey(text, repeat) {   // Keys that cannot be undone, such as save and quit, must be pressed again within 2 s.
-  if (!CONFIRM.includes(text.toLowerCase())) { armed = null; sendKeys(text); return; }
-  if (repeat) return;
-  if (armed === text && Date.now() - armedAt < 2000) { armed = null; sendKeys(text); return; }
-  armed = text; armedAt = Date.now();
-  toast((text === "\\n" ? "Enter" : text) + " again to confirm");
-}
-function keyText(e) {
-  if (e.code === "Enter") return "\\n";
-  if (e.code === "Space") return " ";
-  const letter = /^Key([A-Z])$/.exec(e.code);
-  if (letter) return e.shiftKey ? letter[1] : letter[1].toLowerCase();
-  const digit = /^Digit([0-9])$/.exec(e.code);
-  if (digit && !e.shiftKey) return digit[1];
-  if (KEY_CODES[e.code]) return KEY_CODES[e.code][e.shiftKey ? 1 : 0];
-  return e.key.length === 1 && e.key <= "~" ? e.key : "";
-}
-addEventListener("keydown", e => {
-  if (e.metaKey || e.altKey) return;
-  if (e.ctrlKey) {
-    if (KEY && !e.repeat && (e.code === "KeyC" || e.key === "c" || e.key === "C")) { e.preventDefault(); sendStop(); }
-    return;
-  }
-  if (KEYS_TO_PROGRAM) {
-    const text = keyText(e);
-    if (text) { e.preventDefault(); pressKey(text, e.repeat); }     // Also keeps the button just clicked from being pressed again by Space or Enter.
-  } else if (e.code === "Space") { e.preventDefault(); if (!e.repeat) setPaused(!paused); }
-  else if (e.repeat) return;
-  else if (e.code === "KeyS") save();
-  else if (e.code === "KeyF") full();
-});
-function showFocus() {
-  if (!KEY) return;
-  const on = document.hasFocus();
-  $("kstate").textContent = on ? "taking keys" : "click the window once to send keys"; $("kstate").style.color = on ? "var(--ok)" : "var(--warn)";
-}
-addEventListener("focus", showFocus); addEventListener("blur", showFocus); showFocus();
-if (KEYS_TO_PROGRAM) document.querySelectorAll("kbd").forEach(k => k.remove());
-if (!KEYS_TO_PROGRAM) $("bEnter").style.display = "none";
-if (!KEY) {
-  $("bStop").style.display = "none";
-  $("klabel").textContent = "View only"; $("kstate").textContent = "keys can be sent only from the address aicar opened"; $("kstate").style.color = "var(--dim)";
-}
-$("bEnter").onclick = () => pressKey("\\n", false); $("bStop").onclick = sendStop;
-// A box dragged on the left camera view goes to the program, as fractions (0-1) of the camera view.
-const DRAG = __DRAG__;
-if (DRAG && KEY) {
-  const mark = $("drag");
-  let from = null, area = null;
-  const clip = v => Math.min(Math.max(v, 0), 1);
-  const spot = e => [(e.clientX - area.x) / area.w, (e.clientY - area.y) / area.h];
-  function picture() {      // The picture keeps its aspect and is centered, so it can be smaller than the img box.
-    const r = cv.getBoundingClientRect(), s = Math.min(r.width / cv.width, r.height / cv.height);
-    const w = cv.width * s, h = cv.height * s;
-    return {x: r.left + (r.width - w) / 2, y: r.top + (r.height - h) / 2, w: w * DRAG, h};
-  }
-  function square(e) {
-    const [x, y] = spot(e).map(clip);
-    return [Math.min(from[0], x), Math.min(from[1], y), Math.max(from[0], x), Math.max(from[1], y)];
-  }
-  wrap.classList.add("drag");
-  wrap.addEventListener("pointerdown", e => {
-    if (e.button !== 0 || !drawn) return;
-    area = picture();
-    const [x, y] = spot(e);
-    if (x < 0 || x > 1 || y < 0 || y > 1) return;
-    if (paused) return toast("Cannot mark while paused");
-    e.preventDefault(); from = [x, y]; wrap.setPointerCapture(e.pointerId);
-  });
-  wrap.addEventListener("pointermove", e => {
-    if (!from) return;
-    const [x0, y0, x1, y1] = square(e), w = wrap.getBoundingClientRect();
-    Object.assign(mark.style, {display: "block", left: area.x - w.left + x0 * area.w + "px", top: area.y - w.top + y0 * area.h + "px",
-                               width: (x1 - x0) * area.w + "px", height: (y1 - y0) * area.h + "px"});
-  });
-  wrap.addEventListener("pointercancel", () => { from = null; mark.style.display = "none"; });
-  wrap.addEventListener("pointerup", e => {
-    if (!from) return;
-    const [x0, y0, x1, y1] = square(e);
-    from = null; mark.style.display = "none";
-    if (x1 - x0 < 0.015 || y1 - y0 < 0.02) return;      // A click, not a drag.
-    fetch("/box", {method: "POST", body: [x0, y0, x1, y1].map(v => v.toFixed(4)).join(","), signal: timeout(1500),
-                   headers: {"X-AICAR-Key": KEY, "X-AICAR-Program": PROGRAM}}).then(r => {
-      if (r.status === 409) { location.reload(); return; }
-      if (!r.ok) throw new Error(r.status);
-      toast("Marked · views are taken in this box");
-    }).catch(() => toast("Could not send · the program may have stopped"));
-  });
-  wrap.ondblclick = null;       // So the end of a drag does not go full screen. Full screen is on the button.
-}
-// Paused or in a hidden tab: no views are fetched, so the Pi draws and encodes nothing. Paused still checks the connection.
-const idle = ms => new Promise(ok => { wake = ok; setTimeout(ok, ms); });
-document.addEventListener("visibilitychange", () => { if (!document.hidden && wake) wake(); });
-async function loop() {
-  for (;;) {
-    try {
-      if (document.hidden) { await idle(60000); continue; }
-      const r = await fetch(paused ? "/ping" : "/frame.bin?after=" + seq, {cache: "no-store", signal: timeout(3000)});
-      const program = r.headers.get("X-AICAR-Program");
-      if (program && program !== PROGRAM) { location.reload(); return; }     // Another program started: reopen with its keys and help.
-      if (paused) {
-        if (!r.ok) throw new Error(r.status);
-        fails = 0; msg.style.display = "none";
-        status(true, "paused · view from " + Math.round((Date.now() - pausedAt) / 1000) + " s ago");
-        await idle(1000); continue;
-      }
-      if (r.status === 204) {     // No new view for 1 s (the program is running)
-        fails = 0; msg.style.display = "none"; status(true, "connected · no new frame"); continue;
-      }
-      if (!r.ok) throw new Error(r.status);
-      const next = +r.headers.get("X-Seq"), buf = await r.arrayBuffer();
-      if (paused) continue;       // Paused while this one was on its way: keep the view as it is.
-      await show(buf);
-      seq = next; fails = 0; msg.style.display = "none";
-      const now = performance.now(); shown.push(now); shown = shown.filter(x => now - x < 2000);
-      status(true, "connected · " + (shown.length / 2).toFixed(0) + " fps" + (piFps ? ` · Pi ${piFps} fps` : ""));
-      if (piFps && piFps < 15) { stt.style.color = "var(--amb)"; } else stt.style.color = "";      // A slow Pi steers late.
-    } catch (e) {
-      fails++;
-      if (fails >= 2) { msg.style.display = "flex"; status(false, "disconnected · reconnecting"); }
-      await new Promise(ok => setTimeout(ok, Math.min(300 * fails, 2000)));
-    }
-  }
-}
-loop();
-</script></body></html>"""
-
-    def __init__(self, port, title="AICAR", keys_help=None, confirm="", key=None, serve=True, drag_share=0):
-        """keys_help: the keys this program reads, shown under the view. With it, keys pressed on the page go straight to the program, with no click.
-
-        confirm: of those, the ones that save or quit. The page asks for them twice, so a stray key cannot.
-        A browser sends keys only with the secret in the address aicar opens (web_key). Without it the page only shows the view.
-
-        drag_share: how much of the picture's width, from the left, is the camera view a box can be dragged on (read_box). 0 turns dragging off.
-        """
-        import logging
-        import flask.cli
-        from flask import Flask, Response, request
-        from werkzeug.serving import make_server
-        logging.getLogger("werkzeug").setLevel(logging.ERROR)   # Turn off the request log printed for every frame.
-        flask.cli.show_server_banner = lambda *_: None          # And the startup lines.
-        self.img, self.seq = None, 0            # Latest view (Canvas or ndarray) and its number, written by the main loop.
-        self.jpg, self.jpg_seq = None, -1       # Last painted JPEG (legacy /frame.jpg, /video) and the view number it came from.
-        self.bin, self.bin_seq = None, -1       # Last page payload (/frame.bin) and the view number it came from.
-        self.lock = threading.Lock()
-        self.new_frame = threading.Condition()  # Wakes the requests waiting for a newer view.
-        self.last_request = -1e9                # Time a browser last fetched a frame (used for watching).
-        self.keys = KeyInbox()
-        self.dragged = None                     # Last box dragged on the page, not yet read.
-        self.key = web_key() if key is None else key
-        self.program = secrets.token_hex(4)     # Tells this program from whichever one a page was opened for.
-        app = Flask(__name__)
-        page = (self.PAGE.replace("__TITLE__", title).replace("__KEYS_TO_PROGRAM__", "true" if keys_help else "false")
-                .replace("__KEYS_HELP__", keys_help or "").replace("__PROGRAM__", self.program)
-                .replace("__CONFIRM__", json.dumps(confirm)).replace("__DRAG__", json.dumps(drag_share)))
-
-        @app.route("/")
-        def index():
-            allowed = hmac.compare_digest(request.args.get("key", ""), self.key)
-            return Response(page.replace("__KEY__", self.key if allowed else ""), mimetype="text/html", headers={"Cache-Control": "no-store"})
-
-        def latest(get, mimetype):
-            # Wait up to 1 second for a view newer than after, then send only the latest one.
-            self.last_request = time.monotonic()
-            after = request.args.get("after", -1, type=int)
-            if after > self.seq:        # The program restarted and the number went back to the start, so just send the latest view.
-                after = -1
-            with self.new_frame:
-                self.new_frame.wait_for(lambda: self.img is not None and self.seq > after, timeout=1.0)
-            data, seq = get()
-            if data is None or seq <= after:
-                return Response(status=204, headers={"X-AICAR-Program": self.program})
-            return Response(data, mimetype=mimetype,
-                            headers={"X-Seq": str(seq), "X-AICAR-Program": self.program, "Cache-Control": "no-store"})
-
-        @app.route("/frame.bin")
-        def frame_bin():
-            """The page's view: picture plus drawing commands (overlay.Canvas.payload)."""
-            return latest(self.payload, "application/octet-stream")
-
-        @app.route("/frame.jpg")
-        def frame():
-            """The view painted on the Pi, for other programs that open the URL directly."""
-            return latest(self.encoded, "image/jpeg")
-
-        @app.route("/ping")
-        def ping():
-            """Connection check while the page is paused. Does not count as watching, so nothing is drawn or encoded."""
-            return Response(status=204, headers={"X-AICAR-Program": self.program, "Cache-Control": "no-store"})
-
-        @app.route("/key", methods=["POST"])
-        def key():
-            if not hmac.compare_digest(request.headers.get("X-AICAR-Key", ""), self.key):
-                return Response(status=403)
-            if (request.content_length or 0) > 32:
-                return Response(status=413)
-            text = request.get_data(as_text=True)
-            # A page opened for an earlier program must not press this one's keys. It can still stop it.
-            if request.headers.get("X-AICAR-Program") != self.program and text != "\x03":
-                return Response(status=409)
-            self.keys.add(text)
-            return Response(status=204)
-
-        @app.route("/box", methods=["POST"])
-        def box():
-            if not drag_share:
-                return Response(status=404)
-            if not hmac.compare_digest(request.headers.get("X-AICAR-Key", ""), self.key):
-                return Response(status=403)
-            if request.headers.get("X-AICAR-Program") != self.program:
-                return Response(status=409)
-            if (request.content_length or 0) > 64:
-                return Response(status=413)
-            try:
-                x0, y0, x1, y1 = (float(v) for v in request.get_data(as_text=True).split(","))
-            except ValueError:
-                return Response(status=400)
-            if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):       # Also refuses nan.
-                return Response(status=400)
-            self.dragged = (x0, y0, x1, y1)
-            return Response(status=204)
-
-        @app.route("/video")
-        def video():
-            """Legacy MJPEG stream, for other programs that open the URL directly."""
-            def gen():
-                last = -1
-                while True:
-                    time.sleep(0.05)
-                    self.last_request = time.monotonic()
-                    jpg, seq = self.encoded()
-                    if jpg is not None and seq != last:
-                        last = seq
-                        yield b"--f\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
-            return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=f")
-
-        self.app = app
-        if serve:
-            try:
-                server = make_server("0.0.0.0", port, app, threaded=True)
-            except (OSError, SystemExit) as e:   # Otherwise the page and its keys would still reach whichever program holds the port.
-                raise SystemExit(f"port {port} is in use by another program. Run aicar stop first ({e})")
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-
-    @property
-    def watching(self):
-        """Whether a browser fetched a frame in the last 2 seconds. If nobody is watching, the view does not need to be drawn."""
-        return time.monotonic() - self.last_request < 2.0
-
-    def read_keys(self, terminal=True):
-        """Keys pressed since the last call: on the web page, then in the terminal the program was started from."""
-        keys = self.keys.take()
-        if terminal and select.select([sys.stdin], [], [], 0)[0]:
-            keys += sys.stdin.read(1)
-        return keys
-
-    def read_box(self):
-        """The box dragged on the page since the last call, as (left, top, right, bottom) fractions of the camera view, or None."""
-        box, self.dragged = self.dragged, None
-        return box
-
-    def update(self, view):
-        """Store the view without drawing or encoding it: an overlay.Canvas (commands the browser paints) or a plain ndarray.
-
-        Neither the view nor its base picture may be modified afterward.
-        """
-        with self.new_frame:
-            self.img = view
-            self.seq += 1
-            self.new_frame.notify_all()
-
-    def payload(self):
-        """Page payload of the latest view. Built only when the view is new, once even if several browsers are connected."""
-        with self.lock:
-            view, seq = self.img, self.seq
-            if view is not None and seq != self.bin_seq:
-                self.bin = (view if isinstance(view, Canvas) else Canvas(view)).payload()
-                self.bin_seq = seq
-            return self.bin, self.bin_seq
-
-    def encoded(self):
-        """JPEG of the latest view painted on the Pi (legacy URLs only). Encodes only when the view is new."""
-        with self.lock:
-            view, seq = self.img, self.seq
-            if view is not None and seq != self.jpg_seq:
-                self.jpg = cv2.imencode(".jpg", np.asarray(view), [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
-                self.jpg_seq = seq
-            return self.jpg, self.jpg_seq
-
-
 class Recorder:
     # Settings a replay needs, besides the calibration and the course.
     """Save raw frames and a log under runs/<time>/. Replay them on a Mac with replay.py.
@@ -4598,7 +3974,11 @@ def main():
     signal.signal(signal.SIGHUP, signal.SIG_IGN)   # Keep driving if ssh drops. Stop with Ctrl+C or aicar stop.
 
     # Checks that need no hardware come first: a refused course then never touches the motor or the camera.
-    problem = course_problem(COURSE, args.start, no_stream=args.no_stream)
+    uses_button = args.button == "on"
+    if args.button == "auto":       # The start button is the Enter key at a next() when it is on.
+        from start_button import load_settings as button_settings
+        uses_button = button_settings()["enabled"]
+    problem = course_problem(COURSE, args.start, no_stream=args.no_stream, button=uses_button)
     if problem:
         if box:
             print(problem)      # Into the drive log too, so a refused start can be read back later.
@@ -4692,7 +4072,7 @@ def main():
         if led is not None and not led.ok:
             led = None
         hold_banners = {WAIT: ("PRESS BUTTON TO START", (160, 120, 40)), PAUSE: ("PAUSED - PRESS BUTTON", (160, 120, 40)),
-                        SWEEP: ("STEER CHECK - PRESS TO CANCEL", (40, 140, 160))}
+                        SWEEP: ("STEER CHECK - HOLD 1 S TO CANCEL", (40, 140, 160))}
         driver.hold_banner = hold_banners[WAIT]
         print(describe(bset))
         print("Waiting for the start button (GPIO21)")
@@ -4707,13 +4087,15 @@ def main():
             view_frame = show and frames % VIEW_EVERY == 0     # Driving: the view on every other frame keeps the loop fast.
             if ctl:
                 for ev in button.take():
-                    if sweep and not ev.startswith("count"):     # A press during the steering check cancels it: wheels to center, wait.
+                    if sweep and ev in ("down", "tap"):
+                        continue        # A short press during the steering check does nothing: an extra tap must not cancel the start.
+                    if sweep and (ev.startswith("count") or ev == "hold"):     # Held 1 s: cancel it, wheels to center, wait.
                         sweep = None
-                        ctl.cancel(swallow=ev == "down")     # Still held: its release must not start the car again.
+                        ctl.cancel(swallow=ev != "hold")     # Still held: its release must not start the car again.
                         car.steer(0)
                         driver.hold_banner = hold_banners[WAIT]
                         if led:
-                            led.hold(ev == "down")
+                            led.hold(ev != "hold")
                             led.show("nothing")
                             led.set_state(WAIT)
                         print(f"\n[button] {ev} -> steering check cancelled: {NAMES[ctl.state]}", flush=True)

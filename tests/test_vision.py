@@ -2408,6 +2408,9 @@ def test_key_route():
     check("page: the secret address can send keys", 'KEY = "secret"' in html and s.program in html and "__" not in html.split("<script>")[1].split("KEYS_TO_PROGRAM")[0])
     bare = web.get("/").get_data(as_text=True)
     check("page: view only without the secret, and the secret not shown", 'KEY = ""' in bare and "secret" not in bare)
+    r = web.get("/?key=secret")
+    check("page: the key is taken off the address at once, and not passed on to other sites",
+          "history.replaceState" in html and r.headers.get("Referrer-Policy") == "no-referrer" and "location.reload()" not in html)
     check("page: keys that need confirming are passed on", 'CONFIRM = "\\nq"' in html)
     s.update(np.zeros((10, 10, 3), np.uint8))
     check("drag: refused for a program that did not turn it on", web.post("/box", data="0.1,0.1,0.2,0.2", headers={"X-AICAR-Key": "secret", "X-AICAR-Program": s.program}).status_code == 404)
@@ -2929,6 +2932,8 @@ def test_start_checks():
     check("_to_crosswalk() with no crosswalk registered is refused", need_x is not None and "registered crosswalk" in need_x)
     check("next() without the web page is refused", "next()" in (lf.course_problem(cs._flat([cs.next(), finish()]), no_stream=True) or "")
           and lf.course_problem(cs._flat([cs.next(), finish()])) is None)
+    check("next() without the web page but with the start button is allowed (the button is Enter)",
+          lf.course_problem(cs._flat([cs.next(), finish()]), no_stream=True, button=True) is None)
     src = Path(lf.__file__).read_text()
     main = src[src.index("def main():"):]
     opened = main.index("car = Car()")
@@ -4389,7 +4394,8 @@ def test_start_button():
         (act_dir / "trigger").write_text("none [mmc0] timer heartbeat")
         (act_dir / "brightness").write_text("0")
         clock = [100.0]
-        led = sb.StatusLed(base=Path(d), clock=lambda: clock[0])
+        saved = Path(d) / "saved-trigger"
+        led = sb.StatusLed(base=Path(d), clock=lambda: clock[0], saved=saved)
         check("LED: found ACT, taken over from the SD card trigger", led.ok and (act_dir / "trigger").read_text() == "none" and led.old_trigger == "mmc0")
         lv = lambda t: led.level(t)
         led.set_state(sb.WAIT)
@@ -4418,7 +4424,19 @@ def test_start_button():
         check("LED: resume shows off-on-off, then on", [lv(110.05), lv(110.2), lv(110.35), lv(111.0)] == [0, 1, 0, 1])
         led.close()
         check("LED: close gives it back to the SD card", (act_dir / "trigger").read_text() == "mmc0")
-        check("LED: no LED there -> not ok, no error raised", not sb.StatusLed(base=Path(d) / "none").ok)
+        check("LED: no LED there -> not ok, no error raised", not sb.StatusLed(base=Path(d) / "none", saved=saved).ok)
+        check("LED: its own trigger is kept for aicar stop", saved.read_text().strip() == "mmc0")
+        (act_dir / "trigger").write_text("[none] mmc0 timer")      # Left so by a killed drive.
+        saved.write_text("timer\n")
+        led2 = sb.StatusLed(base=Path(d), clock=lambda: clock[0], saved=saved)
+        led2.close()
+        check("LED: a leftover 'none' is not taken as its own: the saved one comes back", led2.old_trigger == "timer"
+              and (act_dir / "trigger").read_text() == "timer", led2.old_trigger)
+        saved.unlink()
+        (act_dir / "trigger").write_text("[none] mmc0")
+        led3 = sb.StatusLed(base=Path(d), clock=lambda: clock[0], saved=saved)
+        led3.close()
+        check("LED: leftover 'none' and nothing saved -> SD card activity (mmc0)", led3.old_trigger == "mmc0", led3.old_trigger)
 
     # The drive loop in main() with a fake camera, motor, button and driver.
     import car as car_mod
@@ -4514,7 +4532,7 @@ def test_start_button():
     # the next tap checks again and then drives. Motor 0 and course clock stopped throughout the check.
     made.clear()
     script.clear()
-    script.update({20: "tap", 25: "tap", 60: "tap"})
+    script.update({20: "tap", 25: "count1", 26: "tap", 60: "tap"})
     cam.n = 0
     sweep_car = FakeCar()
     saved = (car_mod.Car, lf.open_camera, lf.Driver, lf.load_person, sb.ButtonReader, sys.argv, lf.COURSE,
@@ -4544,7 +4562,7 @@ def test_start_button():
     first = ticks[0][0] if ticks else None
     sweep_steers = [a for n, a in sweep_car.steers_at if 60 < n < (first or 0)]
     check("steering check: no course frames before it ends, then driving", first is not None and first > 61, first)
-    check("steering check: a tap during it cancels, nothing drives meanwhile", not any(20 <= n < 60 for n, _ in ticks))
+    check("steering check: held 1 s during it cancels, nothing drives meanwhile", not any(20 <= n < 60 for n, _ in ticks))
     check("steering check: wheels went left and right, ended at center",
           sweep_steers and min(sweep_steers) < -15 and max(sweep_steers) > 15 and sweep_steers[-1] == 0,
           (min(sweep_steers, default=None), max(sweep_steers, default=None), sweep_steers[-1:] ))
@@ -4553,11 +4571,11 @@ def test_start_button():
     check("steering check: course clock starts at its end (waiting and checking not counted)",
           ticks and -0.01 <= ticks[0][1] - t_before < 0.1 and t_after - t_before > 0.5, ticks and f"{ticks[0][1] - t_before:.3f}")
 
-    # The loop with real presses: "down" and its release. A press during the check cancels it and its release does not
+    # The loop with real presses: "down" and its release. A 1 s hold during the check cancels it and its release does not
     # start the car; press_stop pauses on the very frame of the press.
     made.clear()
     script.clear()
-    script.update({20: "down", 21: "tap", 30: "down", 32: "tap", 60: "down", 61: "tap", 110: "down", 112: "tap", 130: "down", 131: "tap"})
+    script.update({20: "down", 21: "tap", 30: "down", 31: "count1", 32: "tap", 60: "down", 61: "tap", 110: "down", 112: "tap", 130: "down", 131: "tap"})
     cam.n = 0
     press_car = FakeCar()
     saved = (car_mod.Car, lf.open_camera, lf.Driver, lf.load_person, sb.ButtonReader, sys.argv, lf.COURSE,
@@ -4581,11 +4599,39 @@ def test_start_button():
         (car_mod.Car, lf.open_camera, lf.Driver, lf.load_person, sb.ButtonReader, sys.argv, lf.COURSE,
          sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE) = saved
     ran = [n for d in made for n, _ in d.ticks]
-    check("press during the check cancels it, its release does not start the car", not any(21 <= n < 61 for n in ran), [n for n in ran if n < 70][:5])
+    check("held during the check cancels it, its release does not start the car", not any(21 <= n < 61 for n in ran), [n for n in ran if n < 70][:5])
     check("the next press starts it: check, then driving", any(61 < n < 110 for n in ran))
     check("press_stop: no course frame from the press until the resume", not any(110 <= n < 131 for n in ran), [n for n in ran if 105 <= n <= 135])
     check("press_stop: motor 0 on the frame of the press", all(v == 0 for n, v in press_car.cmds if 110 <= n < 131) and any(n == 110 for n, _ in press_car.cmds))
     check("resumed after the last press", any(n > 131 for n in ran))
+
+    # A quick extra tap during the steering check is ignored: the start goes on.
+    made.clear()
+    script.clear()
+    script.update({20: "down", 21: "tap", 24: "down", 25: "tap"})
+    cam.n = 0
+    tap_car = FakeCar()
+    saved = (car_mod.Car, lf.open_camera, lf.Driver, lf.load_person, sb.ButtonReader, sys.argv, lf.COURSE,
+             sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE)
+    lf.COURSE = [follow(until="junction"), finish()]
+    car_mod.Car = lambda: tap_car
+    lf.open_camera = lambda locked=True: cam
+    lf.Driver = FakeDriver
+    lf.load_person = lambda path=None: None
+    sb.ButtonReader = FakeReader
+    sb.load_settings = lambda path=None: dict(sb.DEFAULTS, sweep=True, press_stop=True, led=False)
+    sb.SWEEP_SEC, sb.SWEEP_SETTLE = {"normal": 0.08}, 0.02
+    sys.argv = ["lane_follow.py", "--drive", "--no-stream", "--no-log", "--button", "on"]
+    try:
+        with quiet():
+            lf.main()
+    except SystemExit:
+        pass
+    finally:
+        (car_mod.Car, lf.open_camera, lf.Driver, lf.load_person, sb.ButtonReader, sys.argv, lf.COURSE,
+         sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE) = saved
+    ran = [n for d in made for n, _ in d.ticks]
+    check("a quick extra tap during the steering check is ignored: it still starts", len(made) == 1 and any(n > 25 for n in ran), (len(made), ran[:3]))
 
     # At a next() step the button is the Enter key: the course goes on (no pause), and its release does nothing more.
     made.clear()
