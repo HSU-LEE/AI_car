@@ -935,7 +935,7 @@ class PersonWatch:
         """threaded: look in a worker thread, so a slow look (the photo check, tens of ms) never holds up steering. Each answer
         is used the frame it is ready, at most a frame or two late (about a cm). snapshot: makes the lane check (place) for
         the frame being looked at, taken when it is handed over, since the drive loop goes on changing the lane meanwhile.
-        Not threaded (the default) looks in the same frame: replays, the simulator and the tests stay exact."""
+        Not threaded (the default) looks in the same frame: replays and the tests stay exact."""
         self.detector, self.frame_h = detector, frame_h
         self.at = at if at is not None else detector.stop_at(frame_h)   # Near line: feet height as a fraction of the frame.
         self.x_range = x_range

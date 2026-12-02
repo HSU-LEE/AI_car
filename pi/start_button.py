@@ -38,6 +38,7 @@ SWEEP_DEG = 20.0            # How far the steering check turns each way. Under t
 SWEEP_SETTLE = 0.3          # Seconds at center at the end, for the servo to settle before driving.
 SWEEP_RETURN = 2.0          # The last part, right back to center, takes this many times as long as center to left.
 SWEEP_SEC = {"slow": 3.0, "normal": 1.8, "fast": 1.2}      # Whole check, settle included.
+SWEEP_DELAY = 0.5           # Seconds the wheels stay at center after the press, before the check moves them (hand off the car).
 
 WAIT, RUN, PAUSE = "WAIT", "RUN", "PAUSE"
 NAMES = {WAIT: "waiting for the start button", RUN: "driving", PAUSE: "paused"}
@@ -95,17 +96,19 @@ class Sweep:
 
     angle(now) gives the steering angle (negative = left), or None once the check is over. Time is passed in."""
 
-    def __init__(self, start, speed="normal", deg=SWEEP_DEG):
-        self.start, self.deg = start, deg
-        self.total = SWEEP_SEC.get(speed, SWEEP_SEC["normal"])
-        quarter = (self.total - SWEEP_SETTLE) / (3 + SWEEP_RETURN)     # Center to left.
+    def __init__(self, start, speed="normal", deg=SWEEP_DEG, delay=None):
+        self.delay = SWEEP_DELAY if delay is None else delay
+        self.start, self.deg = start + self.delay, deg      # The movement starts after the delay (center meanwhile).
+        self.sweep = SWEEP_SEC.get(speed, SWEEP_SEC["normal"])
+        self.total = self.delay + self.sweep        # From the press to driving.
+        quarter = (self.sweep - SWEEP_SETTLE) / (3 + SWEEP_RETURN)     # Center to left.
         self.period = 4 * quarter
         self.left_at, self.right_at = quarter, 3 * quarter
         self.center_at = self.right_at + SWEEP_RETURN * quarter
 
     def angle(self, now):
-        t = max(0.0, now - self.start)
-        if t >= self.total:
+        t = max(0.0, now - self.start)      # Before the start (the delay) this is 0: the wheels at center.
+        if t >= self.sweep:
             return None
         if t >= self.center_at:
             return 0.0

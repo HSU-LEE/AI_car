@@ -480,10 +480,21 @@ autonomous() {
 
 cmd_log() {
     # Follow the live log. Ctrl+C stops the car. If the link drops, only the view ends and the car keeps going.
-    local interrupted=0 rc
+    # Enter here is next()'s Enter too (as the button and the page): it leaves ~/aicar/.enter, which the drive reads.
+    local interrupted=0 rc tp
     trap 'interrupted=1' INT
     run "if $DRIVING; then tail -n +1 -f --pid=\$p ~/$REMOTE/drive.log
-         else cat ~/$REMOTE/drive.log 2>/dev/null; echo; echo '(no drive running)'; fi"
+         else cat ~/$REMOTE/drive.log 2>/dev/null; echo; echo '(no drive running)'; fi" < /dev/null &
+    tp=$!
+    if [ -t 0 ]; then
+        while kill -0 "$tp" 2>/dev/null && [ $interrupted = 0 ]; do
+            if IFS= read -r -t 1 _; then
+                run "touch ~/$REMOTE/.enter" < /dev/null > /dev/null 2>&1 &
+            fi
+        done
+        [ $interrupted = 1 ] && kill "$tp" 2>/dev/null
+    fi
+    wait "$tp" 2>/dev/null
     rc=$?
     trap - INT
     if [ $interrupted = 1 ]; then

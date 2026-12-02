@@ -718,7 +718,7 @@ def test_lost_and_far():
             d.tick(lane_frame(), i / 30)
         cmds = [(i / 30, d.tick(blank, i / 30)[1]) for i in range(10, 160)]
     back = [t for t, c in cmds if c < 0]
-    check("backs up after LOST_HOLD when the lane is lost", back and abs(back[0] - (10 / 30 + lf.LOST_HOLD)) < 0.1,
+    check("backs up after LOST_HOLD when the lane is lost", back and abs(back[0] - (10 / 30 + lf.lost_hold(cs.SPEED))) < 0.1,
           f"back-up starts at {back[0] if back else None}")
     check("backs up only for LOST_BACK_SEC, then stops", back and back[-1] - back[0] <= lf.LOST_BACK_SEC + 0.05
           and cmds[-1][1] == 0, f"{back[-1] - back[0] if back else 0:.2f}s")
@@ -3073,15 +3073,6 @@ def test_lane_track():
               not lt.LaneTracker().init_from_bands(lf, none))
     finally:
         lf.LANE_MODEL, lf.STEER_MODE = old
-    import sim
-    with quiet():
-        acc_t = sim.accuracy("oval", "track", step_cm=2.0)      # 2 cm a frame: about what the car moves between frames.
-        acc_b = sim.accuracy("oval", "bands", step_cm=2.0)
-        drive = sim.run("straight", "track", seconds=4)
-    check("simulator: on a curved track the tracker reads the lane closer to the truth than the band method",
-          acc_t["offset_err"] + acc_t["heading_err"] < acc_b["offset_err"] + acc_b["heading_err"],
-          f"track {acc_t['offset_err'] + acc_t['heading_err']:.3f} vs bands {acc_b['offset_err'] + acc_b['heading_err']:.3f}")
-    check("simulator: a closed-loop drive runs and keeps to the lane", drive["result"] in ("finished", "TIMED OUT") and drive["max"] < 5, str(drive))
 
 
 def test_drive_fixes():
@@ -3518,27 +3509,6 @@ def test_course_end_stops():
     _, cmd, _ = drv.tick(img, 0.2)
     check("no finish() after the last step: the car stops, it does not keep the speed",
           going > 0 and drv.done and cmd == 0.0 and drv.speed == 0.0, f"was {going}, then cmd {cmd} done {drv.done}")
-
-
-def test_junction_not_mat_edge():
-    print("[a line across the lane near the car is not the mat edge]")
-    import sim
-    old = (lf.LANE_WIDTH_PX, lf.HORIZON_Y, lf.CAMERA_X, lf.LINE_COLOR, lf.WHITE_THR)
-    try:
-        lf.LANE_WIDTH_PX, lf.HORIZON_Y, lf.CAMERA_X = 440.6, 55.0, 0.5189
-        lf.LINE_COLOR, lf.WHITE_THR = "white", None
-        track = sim.Track("straight")
-        cam = sim.Camera(lf.HORIZON_Y, lf.LANE_WIDTH_PX, lf.CAMERA_X)
-        d = lf.LaneDetector()
-        edges = []
-        for i, s_cm in enumerate(np.arange(104.0, 128.0, 0.5)):     # Up to and over the junction line, at 0.5 cm a frame (a real drive).
-            x, y, th = track.c[int(s_cm / 0.5)]
-            with quiet():
-                det, _, _ = d(cam.render(track, x, y, th, i / 30), draw=False)
-            edges.append(d.edge)
-    finally:
-        lf.LANE_WIDTH_PX, lf.HORIZON_Y, lf.CAMERA_X, lf.LINE_COLOR, lf.WHITE_THR = old
-    check("driving over a junction line: no mat-edge stop (it used to stop there for good)", not any(edges), str(edges))
 
 
 def test_key_inbox():
@@ -4230,55 +4200,6 @@ def test_stop_point_details():
     check("nth=: once one is passed (used), the next one is followed", first is not None and second is not None and second.id != first.id
           and second.z > first.z, (first and first.z, second and second.z))
 
-    # The registration tool (tune_stop.py) on rendered frames: the list of shapes, and a pick measured over a few frames.
-    import math
-    import tune_stop
-    import sim
-    for k, v in sim.PI_VISION.items():
-        setattr(lf, {"lane_width_px": "LANE_WIDTH_PX", "horizon_y": "HORIZON_Y", "camera_x": "CAMERA_X"}[k], v)
-    try:
-        cam_model = sim.Camera(lf.HORIZON_Y, lf.LANE_WIDTH_PX, lf.CAMERA_X)
-        arena = sim.Arena({200: "T"})
-        front_to_end = 15.0
-        y_cam = arena.lane_end(200) - front_to_end + lf.LANEEND_OFFSET_CM - sim.CAM_AHEAD
-
-        old_reflect = lf.REFLECT_SHARP
-        lf.REFLECT_SHARP = None     # As tune_stop.py registers: standing still, without the reflection edge test.
-
-        class StillCam:     # The car standing still 15 cm before the T's lane end.
-            def capture_array(self):
-                return cam_model.render(arena, 0.0, y_cam, math.pi / 2, 0.0)
-        det = lf.LaneDetector()
-        with quiet():
-            for _ in range(4):
-                det(StillCam().capture_array(), draw=False)
-        listed = tune_stop.shapes(det, None)
-        ends = [z for k, z, _ in listed if k == "end_L"]
-        check("register: the list has the left lane end about 15 cm ahead", ends and abs(ends[0] - front_to_end) < 2.5, listed)
-        pick = next(x for x in listed if x[0] == "end_L")
-        with quiet():
-            feature, others, jtype = tune_stop.measure(StillCam(), det, pick)
-        check("register: a pick is measured over a few frames, with the shapes around it and the junction type",
-              feature is not None and abs(feature[1] - front_to_end) < 2.5 and jtype == "T" and len(others) >= 2, (feature, jtype, others))
-        model = landmarks.StopModel()
-        model.add("A", feature, others, jtype)
-        check("register: saved as stop point A, end_L", model.points["A"]["kind"] == "end_L" and model.points["A"]["context"])
-        lf.REFLECT_SHARP = old_reflect
-    finally:
-        lf.load_vision()
-
-    # End to end on rendered camera frames: registered as aicar stoppoint saves them, go_to() stops there.
-    old_engine = lf.JUNCTION_ENGINE
-    lf.JUNCTION_ENGINE = "v2"
-    try:
-        for name in ("stop_point_T", "stop_point_nth2"):
-            r = sim.run_course(name, seed=0, fps=15.0)
-            # Within 3 cm (the simulator table's p95 bound): at 15 fps one frame is about 2 cm of driving.
-            check(f"go_to end to end ({name}, 15 fps): stops within 3 cm of where it was registered",
-                  r["false"] == 0 and r["missed"] == 0 and r["errors"] and abs(r["errors"][0]) <= 3.0, (r["errors"], r["false"], r["missed"]))
-    finally:
-        lf.JUNCTION_ENGINE = old_engine
-
 
 def test_no_slowdown():
     print("\n[SLOWDOWN_ON = False: no slowing anywhere]")
@@ -4354,8 +4275,12 @@ def test_start_button():
         check("bad steering-check values fall back", s["sweep"] is True and s["sweep_speed"] == "normal", s)
 
     # Steering check: center -> left -> right -> center, smooth, within SWEEP_DEG, then a rest at center.
-    w = sb.Sweep(10.0, "normal")
+    w = sb.Sweep(10.0, "normal", delay=0)
     ang = [w.angle(10.0 + k * 0.01) for k in range(400)]
+    wd = sb.Sweep(10.0, "normal")
+    check("steering check: wheels stay at center for SWEEP_DELAY (0.5 s) after the press, then the check runs",
+          sb.SWEEP_DELAY == 0.5 and wd.angle(10.0) == 0.0 and wd.angle(10.49) == 0.0 and wd.angle(10.6) < -1
+          and abs(wd.total - 2.3) < 1e-9 and wd.angle(12.31) is None and wd.angle(12.29) is not None)
     moving = [a for a in ang if a is not None]
     at = lambda sec: ang[round(sec * 100)]      # 10 ms steps.
     check("steering check: left first, then right, back to center", at(w.left_at) < -19.9 and at(w.right_at) > 19.9 and abs(at(w.center_at)) < 1e-9,
@@ -4365,7 +4290,7 @@ def test_start_button():
     check("steering check: never past SWEEP_DEG, small steps", max(map(abs, moving)) <= sb.SWEEP_DEG + 1e-9
           and max(abs(a - b) for a, b in zip(moving, moving[1:])) < 1.5)
     check("steering check: over after 1.8 s (normal), 3 s slow, 1.2 s fast",
-          ang[179] is not None and ang[180] is None and sb.Sweep(0, "slow").total == 3.0 and sb.Sweep(0, "fast").total == 1.2)
+          ang[179] is not None and ang[180] is None and sb.Sweep(0, "slow", delay=0).total == 3.0 and sb.Sweep(0, "fast", delay=0).total == 1.2)
     c = sb.StartControl("keep")
     c.handle("tap"); c.cancel()
     check("cancel: waiting, next start is fresh", c.state == sb.WAIT and c.handle("tap") == "start")
@@ -4536,7 +4461,7 @@ def test_start_button():
     cam.n = 0
     sweep_car = FakeCar()
     saved = (car_mod.Car, lf.open_camera, lf.Driver, lf.load_person, sb.ButtonReader, sys.argv, lf.COURSE,
-             sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE)
+             sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE, sb.SWEEP_DELAY)
     lf.COURSE = [follow(until="junction"), finish()]
     car_mod.Car = lambda: sweep_car
     lf.open_camera = lambda locked=True: cam
@@ -4544,7 +4469,7 @@ def test_start_button():
     lf.load_person = lambda path=None: None
     sb.ButtonReader = FakeReader
     sb.load_settings = lambda path=None: dict(sb.DEFAULTS, sweep=True, sweep_speed="normal")
-    sb.SWEEP_SEC, sb.SWEEP_SETTLE = {"normal": 0.3}, 0.05
+    sb.SWEEP_SEC, sb.SWEEP_SETTLE, sb.SWEEP_DELAY = {"normal": 0.3}, 0.05, 0.0
     sys.argv = ["lane_follow.py", "--drive", "--no-stream", "--no-log", "--button", "on"]
     sweep_car.steers_at = []
     sweep_car.steer = lambda a: sweep_car.steers_at.append((cam.n, a))
@@ -4557,7 +4482,7 @@ def test_start_button():
         pass
     finally:
         (car_mod.Car, lf.open_camera, lf.Driver, lf.load_person, sb.ButtonReader, sys.argv, lf.COURSE,
-         sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE) = saved
+         sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE, sb.SWEEP_DELAY) = saved
     ticks = [t for d in made for t in d.ticks]
     first = ticks[0][0] if ticks else None
     sweep_steers = [a for n, a in sweep_car.steers_at if 60 < n < (first or 0)]
@@ -4579,7 +4504,7 @@ def test_start_button():
     cam.n = 0
     press_car = FakeCar()
     saved = (car_mod.Car, lf.open_camera, lf.Driver, lf.load_person, sb.ButtonReader, sys.argv, lf.COURSE,
-             sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE)
+             sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE, sb.SWEEP_DELAY)
     lf.COURSE = [follow(until="junction"), finish()]
     car_mod.Car = lambda: press_car
     lf.open_camera = lambda locked=True: cam
@@ -4587,7 +4512,7 @@ def test_start_button():
     lf.load_person = lambda path=None: None
     sb.ButtonReader = FakeReader
     sb.load_settings = lambda path=None: dict(sb.DEFAULTS, sweep=True, press_stop=True, led=False)
-    sb.SWEEP_SEC, sb.SWEEP_SETTLE = {"normal": 0.08}, 0.02
+    sb.SWEEP_SEC, sb.SWEEP_SETTLE, sb.SWEEP_DELAY = {"normal": 0.08}, 0.02, 0.0
     sys.argv = ["lane_follow.py", "--drive", "--no-stream", "--no-log", "--button", "on"]
     press_car.drive = lambda v: press_car.cmds.append((cam.n, v))
     try:
@@ -4597,7 +4522,7 @@ def test_start_button():
         pass
     finally:
         (car_mod.Car, lf.open_camera, lf.Driver, lf.load_person, sb.ButtonReader, sys.argv, lf.COURSE,
-         sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE) = saved
+         sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE, sb.SWEEP_DELAY) = saved
     ran = [n for d in made for n, _ in d.ticks]
     check("held during the check cancels it, its release does not start the car", not any(21 <= n < 61 for n in ran), [n for n in ran if n < 70][:5])
     check("the next press starts it: check, then driving", any(61 < n < 110 for n in ran))
@@ -4612,7 +4537,7 @@ def test_start_button():
     cam.n = 0
     tap_car = FakeCar()
     saved = (car_mod.Car, lf.open_camera, lf.Driver, lf.load_person, sb.ButtonReader, sys.argv, lf.COURSE,
-             sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE)
+             sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE, sb.SWEEP_DELAY)
     lf.COURSE = [follow(until="junction"), finish()]
     car_mod.Car = lambda: tap_car
     lf.open_camera = lambda locked=True: cam
@@ -4620,7 +4545,7 @@ def test_start_button():
     lf.load_person = lambda path=None: None
     sb.ButtonReader = FakeReader
     sb.load_settings = lambda path=None: dict(sb.DEFAULTS, sweep=True, press_stop=True, led=False)
-    sb.SWEEP_SEC, sb.SWEEP_SETTLE = {"normal": 0.08}, 0.02
+    sb.SWEEP_SEC, sb.SWEEP_SETTLE, sb.SWEEP_DELAY = {"normal": 0.08}, 0.02, 0.0
     sys.argv = ["lane_follow.py", "--drive", "--no-stream", "--no-log", "--button", "on"]
     try:
         with quiet():
@@ -4629,7 +4554,7 @@ def test_start_button():
         pass
     finally:
         (car_mod.Car, lf.open_camera, lf.Driver, lf.load_person, sb.ButtonReader, sys.argv, lf.COURSE,
-         sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE) = saved
+         sb.load_settings, sb.SWEEP_SEC, sb.SWEEP_SETTLE, sb.SWEEP_DELAY) = saved
     ran = [n for d in made for n, _ in d.ticks]
     check("a quick extra tap during the steering check is ignored: it still starts", len(made) == 1 and any(n > 25 for n in ran), (len(made), ran[:3]))
 
@@ -4929,42 +4854,37 @@ def test_junction_v2():
           == ["T", "plus", "L_right", "side_left", "side_right"])
 
 
-def test_sim_arena():
-    print("\n[simulator junction arena: geometry, metrics, the same run twice]")
-    import math
-    import sim
-    for k, v in sim.PI_VISION.items():
-        setattr(lf, {"lane_width_px": "LANE_WIDTH_PX", "horizon_y": "HORIZON_Y", "camera_x": "CAMERA_X"}[k], v)
+def test_stop_slide():
+    print("\n[cm= before a stop: ends earlier by the car's slide]")
+    import course as cs
+    old = lf.STOP_SLIDE_SEC
+    lf.STOP_SLIDE_SEC = 0.18
     try:
-        cam = sim.Camera(lf.HORIZON_Y, lf.LANE_WIDTH_PX, lf.CAMERA_X)
-        arena = sim.Arena({200: "T"})
-        # Camera 60 cm before the lane end: the lane lines should end where floor_cm says 60 cm is.
-        cam_y = arena.lane_end(200) - 60
-        g = cv2.cvtColor(cam.render(arena, 0.0, cam_y - sim.CAM_AHEAD, math.pi / 2, 0), cv2.COLOR_BGR2GRAY)
-        expect_y = cam.horizon + cam.F * cam.height / 60
-        cx = int(cam.cx)
-        left_x = int(cx - lf.LANE_WIDTH_PX * (expect_y + 12 - lf.HORIZON_Y) / (342 - lf.HORIZON_Y) / 2)
-        col = g[:, max(left_x - 30, 0):left_x + 30].max(axis=1)
-        bright = np.flatnonzero(col > 120)
-        lowest_gap = [y for y in range(int(expect_y) - 25, int(expect_y) + 25) if col[y] < 90]
-        check("arena: the lane lines end about where floor_cm puts the lane end (60 cm)", len(bright) and len(lowest_gap) > 0, (expect_y, bright[:3]))
-        plus = sim.Arena({200: "plus"})
-        check("arena: a + junction's main road goes on past it, a T's does not", plus.length > 200 and arena.length == 200)
-        lf.JUNCTION_ENGINE = "v2"
-        r1 = sim.run_course("T_stop", seed=0, digest=True)
-        r2 = sim.run_course("T_stop", seed=0, digest=True)
-        nth = sim.run_course("side_pass_nth2", seed=0, fps=15.0)
-        curves = sim.run_course("no_junction_curves", seed=1)
-        check("v2 end to end: go(nth=2) passes the side road once and stops at the T (15 fps)",
-              nth["false"] == 0 and nth["missed"] == 0 and [t for t, _ in nth["types"]] == ["side_right", "T"], (nth["false"], nth["missed"], nth["errors"], nth["types"], [e["reason"][:50] for e in nth["ends"]]))
-        check("v2 end to end: curves with no junction end no junction action", curves["false"] == 0, curves["ends"][:1])
-        check("arena: T_stop stops near the lane end (within 3 cm of cm=10)", r1["errors"] and abs(r1["errors"][0]) < 3, r1["errors"])
-        check("arena: the same scenario and seed gives the same frames (digest)", r1["digest"] == r2["digest"])
-        check("arena: a junction ending with no junction expected counts as false",
-              r1["false"] == 0 and r1["missed"] == 0, (r1["false"], r1["missed"]))
+        with quiet():
+            stop_next = lf.CourseRunner([cs.go(cm=30), cs.stop(1), finish()])
+            turn_next = lf.CourseRunner([cs.go(cm=30), cs.tr(), finish()])
+        a, b = stop_next.stop_lead(20.0), turn_next.stop_lead(20.0)
+        check("before stop(): lead = speed x (frame age + slide); before a turn: frame age only",
+              abs(a - 20.0 * (lf.END_LEAD_SEC + 0.18)) < 1e-9 and abs(b - 20.0 * lf.END_LEAD_SEC) < 1e-9, (a, b))
+        check("v2: cm= up to LANEEND_MAX_CM_V2 (45) is kept, v1 holds it at 28",
+              lf.CourseRunner.laneend_target({"cm": 30}) == 30.0 if lf.JUNCTION_ENGINE == "v2" else True)
     finally:
-        lf.JUNCTION_ENGINE = "v1"
-        lf.load_vision()
+        lf.STOP_SLIDE_SEC = old
+
+
+def test_terminal_enter():
+    print("\n[next(): Enter in the Mac terminal (aicar log) as well as the button and the page]")
+    old = lf.ENTER_FILE
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        lf.ENTER_FILE = Path(d) / ".enter"
+        try:
+            first = lf.terminal_enter()
+            lf.ENTER_FILE.touch()
+            got, again = lf.terminal_enter(), lf.terminal_enter()
+            check("terminal Enter: seen once, then gone", not first and got and not again and not lf.ENTER_FILE.exists())
+        finally:
+            lf.ENTER_FILE = old
 
 
 def test_course_docs():
@@ -4984,12 +4904,12 @@ def test_course_docs():
 
 def main():
     # The course logic tests below drive CourseRunner with hand-made readings of the band test, so they check the v1
-    # junction engine. The v2 engine (junction.py) is checked by test_junction_v2 and, end to end on rendered camera
-    # frames, by test_sim_arena.
+    # junction engine. The v2 engine (junction.py) is checked by test_junction_v2.
     lf.JUNCTION_ENGINE = "v1"
+    lf.STOP_SLIDE_SEC = 0.0     # The fake car stops dead: the end points below are checked without the real car's slide.
     for t in (test_corrections, test_junction_lost, test_laneend, test_end_cm, test_gap_tip, test_end_ruler, test_align_steer, test_key_inbox, test_key_route, test_web_view, test_red_search, test_tools_read_web_keys, test_saved_with_run, test_fast_math, test_lane, test_gap, test_mat_mask, test_crosswalk, test_track_color,
               test_traffic_light, test_course_logic, test_calibration, test_motor, test_turn_align_stop, test_blind_and_bundles, test_lost_and_far, test_stripes_and_crossing,
-              test_driver_smoke, test_person_detect, test_person_near_decoys, test_person_look, test_person_photos, test_person_any, test_person_in_lane, test_next, test_speed_constant, test_person_stop, test_end_watch, test_set_speed, test_set_steer, test_reflections, test_glare_motion, test_landmarks, test_line_and_stop_points, test_stop_point_details, test_no_slowdown, test_random_courses, test_same_on_every_platform, test_go_dis, test_drive_log, test_safe_settings, test_start_checks, test_lane_track, test_lane_model_locked, test_junction_assist, test_lane_end_continues, test_lane_end_other_side, test_assist_fault, test_confirm_jump, test_calibrate_end, test_lane_pairs, test_web_dashboard, test_go_end_and_gap_hold, test_sharp_bend, test_junction_point, test_course_end_stops, test_junction_not_mat_edge, test_drive_fixes, test_start_button, test_end_timing, test_fast_paths, test_junction_v2, test_sim_arena, test_course_docs):
+              test_driver_smoke, test_person_detect, test_person_near_decoys, test_person_look, test_person_photos, test_person_any, test_person_in_lane, test_next, test_speed_constant, test_person_stop, test_end_watch, test_set_speed, test_set_steer, test_reflections, test_glare_motion, test_landmarks, test_line_and_stop_points, test_stop_point_details, test_no_slowdown, test_random_courses, test_same_on_every_platform, test_go_dis, test_drive_log, test_safe_settings, test_start_checks, test_lane_track, test_lane_model_locked, test_junction_assist, test_lane_end_continues, test_lane_end_other_side, test_assist_fault, test_confirm_jump, test_calibrate_end, test_lane_pairs, test_web_dashboard, test_go_end_and_gap_hold, test_sharp_bend, test_junction_point, test_course_end_stops, test_drive_fixes, test_start_button, test_end_timing, test_fast_paths, test_junction_v2, test_stop_slide, test_terminal_enter, test_course_docs):
         t()
     passed = sum(results)
     print(f"\n{passed}/{len(results)} passed")

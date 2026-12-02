@@ -68,7 +68,7 @@ LINE_MODE = "lane"      # "lane": drive between both lines. "line": follow a sin
 ROI_TOP = 0.4           # Use only from this fraction of the frame height downward. A smaller value looks farther ahead.
 LANE_MODEL = "bands"    # Driving always reads the lane this way: a point per line in each band, a straight line through them.
                         # course.py cannot switch it. "track" (lane_track.py: one lane model fitted to every line pixel up to
-                        # near the horizon, tracked frame to frame) is experimental: tests and the simulator set it directly.
+                        # near the horizon, tracked frame to frame) is experimental: tests set it directly.
 LANE_POINTS = getattr(_course, "LANE_POINTS", "bands")   # course.py. How the band method's lane position and heading are worked out (junctions and the rest are always the bands).
                         # "bands": a center point per band, a straight line through them. "pairs": both lines fitted at once as a
                         # perspective pair over thin sample rows (lane_pairs.py).
@@ -181,7 +181,7 @@ JUNCTION_ENGINE = "v2"  # until="junction": "v2" tracks junctions by shape in fl
 XWALK_ONLY_WHEN_USED = True     # The registered crosswalk is looked for only on a course that uses it (_to_crosswalk / _pass_crosswalk):
                                 # about 4-5 ms a frame on the Pi otherwise. False looks every frame, as before.
 PERSON_THREAD = True    # Driving: the person check runs in its own thread, so its slow photo look never holds up steering.
-                        # (Replays, the simulator and the tests look in the same frame, to stay exact.)
+                        # (Replays and the tests look in the same frame, to stay exact.)
 PERSON_EVERY = 2        # The LEGO figure is looked for once every this many frames. Its stop position and delays are in course.py.
 FAR_TOP = 0.3           # slow= far detection also looks for a horizontal line between this frame height and FAR_BOT. [narrow FOV 0.2]
 FAR_BOT = 0.6           # A far line that is still thin can sit below ROI_TOP before the near (band) test can see it, so the far search reaches down to here.
@@ -209,7 +209,7 @@ END_SPEED_SEC = 0.25    # cm=: the car's speed is measured from how the line mov
 END_LEAD_SEC = 0.05     # cm=: end this much early (at the measured speed). The reading is about 2 frames old by the time it is acted on.
 END_MIN_SPEED = 3.0     # cm=: a measured speed below this (cm/s), on a car that is being driven, is a bad reading. END_DEFAULT_SPEED is used instead.
 END_DEFAULT_SPEED = 10.0    # cm=: speed assumed (cm/s) when none could be measured and the motor command is unknown.
-MOTOR_CM_PER_CMD = 32.0     # cm=: about this many cm/s per unit of motor command (sim.py SPEED_CM), for a speed that could not be measured.
+MOTOR_CM_PER_CMD = 32.0     # cm=: about this many cm/s per unit of motor command, for a speed that could not be measured.
 END_SWITCH_FRAMES = 3   # cm=: before the end line is reached, this many readings in a row that agree with each other replace a reading they jump away from.
 END_FRESH_SEC = 0.15    # cm=: a reading older than this when the line is reached does not count as that line's position.
 JUNCTION_REF = "laneend" # to_junction(cm=): what it measures to. "laneend": where the lane's own line ends at the junction, the nearer side.
@@ -222,6 +222,9 @@ LANEEND_OFFSET_CM = -14.5   # Added to every line-end distance read from the cam
 LANEEND_BASE_CM = 10.0  # to_junction() with no cm=: ends with the line end this far ahead. to_junction(cm=20) ends at 20 cm.
 LANEEND_MIN_CM = 4.5    # The nearest it can still be read: the frame bottom is about 2.6 cm, plus room for the 2 frames a reading is old.
 LANEEND_MAX_CM = 28.0   # The farthest it can be read and still be confirmed: the top of the view is about 31 cm. A larger cm= would end on first sight.
+LANEEND_MAX_CM_V2 = 45.0    # v2: the junction is tracked from far off (its lane end read to 60 cm and more), so cm= up to this works.
+STOP_SLIDE_SEC = 0.18   # cm= before a stop: the car slides about this long at its speed after the motor stops (measured 3.4 cm
+                        # at 18.7 cm/s), so the action ends that much earlier and the car comes to rest at cm=.
 LANEEND_LINE_GAP = 20.0 # When no line end is found, it is taken this far before the line across (cm), unless the two were seen together and
                         # the real gap measured. Recordings 20261109: 19-22 cm.
 LANEEND_FRAMES = 4      # The line end must be found this many frames in a row before it counts.
@@ -387,6 +390,21 @@ def course_problem(course, start=1, no_stream=False, button=False):
     if no_stream and not button and any(s.get("until") == "enter" for s in course):
         return "a course with next() needs the web page (leave out --no-stream) or the start button (--button on)"
     return None
+
+
+ENTER_FILE = Path(__file__).resolve().parent / ".enter"     # aicar go / aicar log: Enter in the Mac terminal makes this file.
+
+
+def terminal_enter():
+    """Whether Enter was pressed in the Mac terminal following the drive (aicar log) since the last call. Read once a frame
+    (a file check, a few microseconds); an Enter pressed when no next() waits is dropped, like the page's keys."""
+    try:
+        ENTER_FILE.unlink()
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return False
 
 
 def lost_hold(speed):
@@ -2436,6 +2454,11 @@ class Steering:
         return self.output(self.lane(offset, heading, now), now)
 
 
+def laneend_max():
+    """The farthest cm= a lane end can be stopped by (LANEEND_MAX_CM_V2 with the v2 junction tracking)."""
+    return LANEEND_MAX_CM_V2 if JUNCTION_ENGINE == "v2" else LANEEND_MAX_CM
+
+
 class CourseRunner:
     """Run COURSE actions from top to bottom.
 
@@ -2460,9 +2483,9 @@ class CourseRunner:
         if isinstance(start, bool) or not isinstance(start, int) or start < 1 or start > max(len(self.course), 1):
             raise ValueError(f"the start number must be 1 to {max(len(self.course), 1)} ({start})")
         for n, step in enumerate(self.course, 1):      # A cm= the camera cannot read to is held at the nearest one it can.
-            if self.uses_laneend(step) and not LANEEND_MIN_CM <= step["cm"] <= LANEEND_MAX_CM:
+            if self.uses_laneend(step) and not LANEEND_MIN_CM <= step["cm"] <= laneend_max():
                 print(f"[warning] step {n} to_junction(cm={step['cm']:g}): the lane end can be read only from {LANEEND_MIN_CM:g} to "
-                      f"{LANEEND_MAX_CM:g} cm ahead. It ends at {self.laneend_target(step):g}cm")
+                      f"{laneend_max():g} cm ahead. It ends at {self.laneend_target(step):g}cm")
         self.idx = start - 1        # Index of the action running now (from 0).
         self.step_start = None
         self.done = False
@@ -2826,7 +2849,13 @@ class CourseRunner:
     @staticmethod
     def laneend_target(step):
         """Distance of the line end where the action ends: in view, so it is read, not guessed."""
-        return float(np.clip(step["cm"], LANEEND_MIN_CM, LANEEND_MAX_CM))
+        return float(np.clip(step["cm"], LANEEND_MIN_CM, laneend_max()))
+
+    def stop_lead(self, speed):
+        """cm=: how much earlier the action ends: the frame's age, and the slide when the next action stops the car."""
+        nxt = self.course[self.idx + 1] if self.idx + 1 < len(self.course) else None
+        stops = nxt is None or nxt["do"] in ("stop", "wait", "finish") or nxt.get("speed") == 0
+        return speed * (END_LEAD_SEC + (STOP_SLIDE_SEC if stops else 0.0))
 
     def laneend_dist(self, step):
         """Lane-end distance from the car front in cm (as shown on screen), or None when unknown."""
@@ -2860,16 +2889,17 @@ class CourseRunner:
         if self.ruler.z is None:
             return True
         speed = self.ruler.speed if self.moving and self.ruler.speed else 0.0
+        lead = self.stop_lead(speed)
         if self.ruler.kind == "laneend":
-            return self.ruler.z + LANEEND_OFFSET_CM - speed * END_LEAD_SEC <= self.laneend_target(step)
+            return self.ruler.z + LANEEND_OFFSET_CM - lead <= self.laneend_target(step)
         near = self.jw.near_now() if self.jw is not None and self.uses_laneend(step) else None
         if near is not None:    # v2: no lane end on the ruler, but the junction's own lane end, tracked by the distance driven.
-            return near - speed * END_LEAD_SEC <= self.laneend_target(step)
+            return near - lead <= self.laneend_target(step)
         if step.get("dead_end"):        # go_end(): the line closing the lane, cm ahead of the car front.
-            return self.ruler.z + LANEEND_OFFSET_CM - speed * END_LEAD_SEC <= step["cm"]
+            return self.ruler.z + LANEEND_OFFSET_CM - lead <= step["cm"]
         if self.uses_laneend(step):     # No line end was found: where it would be, before the line across by the gap.
-            return self.ruler.z + LANEEND_OFFSET_CM - self.lane_gap() - speed * END_LEAD_SEC <= self.laneend_target(step)
-        return self.ruler.z - speed * END_LEAD_SEC <= END_BASE_CM - step["cm"]
+            return self.ruler.z + LANEEND_OFFSET_CM - self.lane_gap() - lead <= self.laneend_target(step)
+        return self.ruler.z - lead <= END_BASE_CM - step["cm"]
 
     def lane_gap(self):
         """How far beyond the lane end the line across lies: as measured this action, or LANEEND_LINE_GAP."""
@@ -3271,7 +3301,7 @@ class Background:
 
 
 class Driver:
-    """One camera frame to (steering angle, speed). Real driving (main) and the simulator both use this."""
+    """One camera frame to (steering angle, speed). Real driving (main) and replays use this."""
 
     def __init__(self, course, start=1, base_speed=BASE_SPEED, obstacle=None, person=None, person_thread=False):
         self.detect, self.traffic, self.steering = LaneDetector(), TrafficLight(), Steering()
@@ -3418,7 +3448,7 @@ class Driver:
         if best is None:
             return
         name, left, t = best
-        lead = self.odo.speed * END_LEAD_SEC if self.speed > 0 else 0.0
+        lead = self.course.stop_lead(self.odo.speed) if self.speed > 0 else 0.0
         target_z = t.z - left       # Where the shape is when the car is at the stop (cm from the car front).
         self.stop_target = screen_y(target_z)
         self.stop_y = screen_y(t.z)
@@ -3795,6 +3825,8 @@ class Driver:
         jys = {}
         if course.jw is not None or course.sw is not None:
             me = sys.modules[__name__]
+            watch = course.jw if course.jw is not None else course.sw
+            self.odo.correct(watch.tracker.ratio if watch is not None else None)    # Last frame's lines: the real distance.
             odo_s = self.odo.update(now, self.last_cmd, course.ruler.speed)
             # The shapes are read only while this action or the next one looks for a junction or a stop point (about 5 ms
             # a frame on the Pi). The tracks still move on by the distance driven meanwhile.
@@ -4270,6 +4302,7 @@ def main():
           f"| course {len(COURSE)} steps, from {args.start} | Ctrl+C to stop")
 
     frames, t0, t_start = 0, time.monotonic(), time.monotonic()
+    terminal_enter()        # An Enter from before this drive does not count.
     fps = None
     prev_now = t_start
     watchdog = None
@@ -4375,6 +4408,7 @@ def main():
                                 print(f"\n[view error {view_errors}] {type(e).__name__}: {e} (driving goes on)")
                     if stream:
                         stream.keys.take()      # Keys pressed while standing still do not count later.
+                    terminal_enter()
                     frames += 1
                     if time.monotonic() - t0 >= 1:
                         fps = frames / (time.monotonic() - t0)
@@ -4434,6 +4468,9 @@ def main():
             if stream:
                 if "\n" in stream.keys.take():      # Enter is read only for next(). Ctrl+C on the page stops the car, like in the terminal.
                     course.press_enter()
+            if terminal_enter() and course.waiting_enter():     # Enter in the Mac terminal (aicar go / aicar log): next() too.
+                course.press_enter()
+                print("\n[terminal] Enter (next)", flush=True)
             if time.monotonic() - t0 >= 1:
                 fps = frames / (time.monotonic() - t0)
                 print(f"\r{fps:4.1f} fps  "

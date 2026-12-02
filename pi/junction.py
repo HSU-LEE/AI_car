@@ -34,6 +34,9 @@ CONT_SHARE = 0.5        # Share of those rows with paint where the line would be
 MATCH_CM, MATCH_SHARE = 3.0, 0.15   # A reading belongs to a track within max(MATCH_CM, MATCH_SHARE * distance).
 AGREE_CM = 1.5          # Since its first sighting a track must have come closer by the distance driven, within AGREE_CM
 AGREE_SHARE = 0.08      # + AGREE_SHARE of that distance (perspective and odometry errors). A still reflection does not.
+AGREE_RATIO = (0.55, 1.6)   # Or, over AGREE_MIN_CM driving and more, came closer by this share of it: the odometer's scale
+AGREE_MIN_CM = 3.0          # is only a guess (motor command), so a real line coming closer 20 % slower still counts.
+RATIO_MIN_CM = 5.0      # Tracks followed over this much driving tell the odometer how far the car really went (ratio).
 CONFIRM_HITS = 3        # Sightings before a track counts,
 CONFIRM_CM = 3.0        # over at least this much driving,
 LOSE_CM = 4.0           # and a track not seen for this much driving while it should be in view is dropped (not confirmed yet).
@@ -143,7 +146,8 @@ def features(det, lf):
 
 
 def ridge_rows(det, a, b, ys, lf):
-    """Rows of the lane (ROI rows) brighter than the rows around them across most of the lane: a line across."""
+    """Rows of the lane (ROI rows) standing out from the rows around them across most of the lane, as the line colour does
+    (brighter for white tape, darker for black tape, LINE_COLOR): a line across."""
     roi = getattr(det, "roi", None)
     if roi is None:
         return np.array([], int)
@@ -155,6 +159,9 @@ def ridge_rows(det, a, b, ys, lf):
     r = np.arange(rows_n)
     inside = np.maximum(b - a, 1)
     mean = (ii[r + 1, b] - ii[r, b] - ii[r + 1, a] + ii[r, a]).astype(np.float64) / inside
+    dark = getattr(lf, "LINE_COLOR", "white") == "black"
+    if dark:        # Black tape on a white floor: the line is darker than the floor, so the same test runs on 255 - gray.
+        mean = 255.0 - mean
     g = RIDGE_GAP
     # Mean of the 3 rows starting at each row: the rows above a candidate (i-g-2..i-g) and below it (i+g..i+g+2).
     m3 = np.convolve(mean, np.ones(3) / 3, mode="valid")
@@ -165,6 +172,8 @@ def ridge_rows(det, a, b, ys, lf):
     for k in np.flatnonzero(ok):       # Only rows brighter than their sides: is the brightness across most of the lane?
         r = int(i[k])
         seg = gray[r, a[r]:b[r]]
+        if dark:
+            seg = 255 - seg.astype(np.int16)
         if (seg > side[k] + (mean[r] - side[k]) / 2).mean() >= RIDGE_COVER:
             out.append(r)
     return np.array(out, int)
@@ -239,6 +248,7 @@ def classify(kinds, cont, resumes=()):
 class JunctionTracker:
     def __init__(self, near_view=4.0, far_view=60.0):
         self.tracks, self.next_id, self.s = [], 1, None
+        self.ratio = None       # This frame: how much the tracks came closer per cm the odometer counted (median), or None.
         self.near_view, self.far_view = near_view, far_view     # Distances (from the car front) the camera can read.
 
     def update(self, feats, s):
@@ -247,6 +257,7 @@ class JunctionTracker:
         for t in self.tracks:
             t.z -= ds
         free = list(self.tracks)
+        ratios = []
         for f in sorted(feats, key=lambda f: f.z):
             best = None
             for t in free:
@@ -263,13 +274,19 @@ class JunctionTracker:
             free.remove(t)
             driven = s - t.first_s
             if driven >= 1.0 and s - t.seen_s > 0.3:     # Has it come closer by as much as the car drove since it was first seen?
-                t.agree += 1 if abs((t.z0 - f.z) - driven) <= AGREE_CM + AGREE_SHARE * driven else -1
+                came = t.z0 - f.z
+                ok = (abs(came - driven) <= AGREE_CM + AGREE_SHARE * driven
+                      or (driven >= AGREE_MIN_CM and AGREE_RATIO[0] * driven <= came <= AGREE_RATIO[1] * driven))
+                t.agree += 1 if ok else -1
+                if ok and driven >= RATIO_MIN_CM and t.hits >= CONFIRM_HITS:
+                    ratios.append(came / driven)
             t.z, t.cont, t.hits, t.seen_s = f.z, f.cont, t.hits + 1, s
             if f.deg is not None:
                 t.deg = f.deg
             t.resume = t.resume or f.resume
             if (not t.confirmed and t.hits >= CONFIRM_HITS and s - t.first_s >= CONFIRM_CM and t.agree >= 1):
                 t.confirmed = True
+        self.ratio = float(np.median(ratios)) if ratios else None
         keep = []
         for t in self.tracks:
             in_view = self.near_view <= t.z <= self.far_view
@@ -300,7 +317,7 @@ class JunctionWatch:
         self.ghosts = []        # Near distances of used junctions, carried on by odometry: one lost and seen again is still used.
         self.s = None
         self.fired = None       # The junction this action counted (for nth= and the end of the action).
-        self.log = []           # (type, near cm, distance driven) of every junction counted: drive log and simulator.
+        self.log = []           # (type, near cm, distance driven) of every junction counted: drive log.
         self.last_used = None   # The junction an action last ended on (its type for the drive log, its far side for cross()).
 
     def update(self, feats, s):

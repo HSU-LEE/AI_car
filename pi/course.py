@@ -2,7 +2,7 @@
 REFLECT_MOTION_ON = False
 STOP_POINTS_ON = False
 SLOWDOWN_ON = False
-SPEED = 0.95  
+SPEED = 0.75  
 STEER_MAX = 12
 JUNCTION_TRACK_ASSIST = True
 LANE_POINTS = "pairs" 
@@ -285,7 +285,7 @@ def to_junction(at=None, slow=None, blind_sec=0.5, speed=None, nth=1, cm=None, s
     step = _auto(follow(until="junction", shift=shift, speed=speed, at=at, slow=slow, blind_sec=blind_sec, nth=nth if nth > 1 else None, gap=gap, cm=cm, steer=steer, max_sec=sec, min_speed=min_speed), speed, SPEED)
     return dict(step, cm_default=True) if cm is None and at is None else step
 
-def go(at=None, slow=None, blind_sec=0.5, speed=None, nth=1, cm=None, steer=None, sec=None, min_speed=None, shift=None, gap=None, lanes=None):
+def go(at=None, slow=None, blind_sec=0.5, speed=None, nth=1, cm=30, steer=None, sec=None, min_speed=None, shift=None, gap=None, lanes=None):
     cm = _lanes_cm(lanes, cm, "go")
     if nth is None:
         nth = 1
@@ -319,7 +319,7 @@ def _to_crosswalk(at=0.67, slow=None, speed=None, steer=None, sec=None, min_spee
     return _auto(follow(until="_crosswalk", nth=_nth(nth, "_to_crosswalk"), gap=gap, blind_sec=blind_sec, shift=shift, speed=speed, at=at, slow=slow, steer=steer, max_sec=sec, min_speed=min_speed), speed, SPEED)
 
 
-def go_to(name, offset=0, nth=1, slow=None, speed=None, steer=None, sec=None, min_speed=None, blind_sec=0.5, shift=None, gap=None, cm=None, lanes=None):
+def go_to(name, offset=0, nth=1, slow=None, speed=None, steer=None, sec=None, min_speed=None, blind_sec=0.5, shift=None, gap=None, cm=30, lanes=None):
     cm = _lanes_cm(lanes, cm, "go_to")
     names = name.split("|") if isinstance(name, str) else list(name) if isinstance(name, (list, tuple)) else None
     if not names or not all(isinstance(n, str) and len(n.strip()) == 1 and n.strip().upper() in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" for n in names):
@@ -616,6 +616,15 @@ def describe(step):
 COURSE = _flat([
     set_style("soft"),
     start_gate(2),
+    go(),
+
+    next(),
+
+    push(1),
+    next(),
+
+
+
 
     # follow(4),
     # _to_crosswalk(0.85, nth=1, gap=1.5),
