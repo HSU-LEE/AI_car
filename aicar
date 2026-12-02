@@ -405,35 +405,16 @@ cmd_person() {
 
 cmd_landmark() {
     # Register the traffic light (light) or the crosswalk (crosswalk) by dragging boxes on the web page, like the figure.
-    local kind="$1" mode="${2:-}" key name point=""
+    local kind="$1" mode="${2:-}" key name
     case "$kind" in light) name="traffic light" ;; crosswalk) name="crosswalk" ;; line) name="lane lines" ;; stop) name="stop points" ;; esac
     if [ -z "$mode" ]; then
         echo
         bold "$name registration"
         echo "  1) new        replace the saved $name"
         echo "  2) add        add to the saved $name"
-        if [ "$kind" = stop ]; then
-            echo "  3) more       more views of a registered stop point (A-Z)"
-        fi
         echo
-        read -r -n 1 -p "Choose [1/2$([ "$kind" = stop ] && echo /3), other key = cancel]: " key; echo
-        case "$key" in 1) mode=new ;; 2) mode=add ;; 3) [ "$kind" = stop ] && mode=more || { echo "Cancelled"; return; } ;; *) echo "Cancelled"; return ;; esac
-    fi
-    if [ "$mode" = more ]; then
-        [ "$kind" = stop ] || die "Usage: aicar $kind [new|add]"
-        point="${3:-}"
-        if [ -z "$point" ]; then
-            host
-            echo "Registered: $(run "cat ~/$REMOTE/stops.json 2>/dev/null" | python3 -c 'import json,sys
-try:
-    p = json.load(sys.stdin)["points"]; print(", ".join(k + " (" + str(len(v["views"])) + " views)" for k, v in sorted(p.items())) or "none")
-except Exception:
-    print("none")')"
-            read -r -n 1 -p "Which stop point [A-Z]: " point; echo
-        fi
-        point=$(echo "$point" | tr '[:lower:]' '[:upper:]')
-        [[ "$point" =~ ^[A-Z]$ ]] || die "The stop point must be one letter A-Z"
-        mode="--add --point $point"
+        read -r -n 1 -p "Choose [1/2, other key = cancel]: " key; echo
+        case "$key" in 1) mode=new ;; 2) mode=add ;; *) echo "Cancelled"; return ;; esac
     fi
     case "$mode" in
         new)
@@ -442,8 +423,7 @@ except Exception:
             read -r -n 1 -p "Continue? [y/n]: " key; echo
             [ "$key" = y ] || [ "$key" = Y ] || { echo "Cancelled"; return; } ;;
         add|--add) mode="--add" ;;
-        --add\ --point\ ?) ;;
-        *) die "Usage: aicar $kind [new|add$([ "$kind" = stop ] && echo "|more [A-Z]")]" ;;
+        *) die "Usage: aicar $kind [new|add]" ;;
     esac
     run "$DRIVING" && die "A drive has the camera. aicar stop first"
     cmd_push >/dev/null || exit 1
@@ -630,8 +610,8 @@ AICAR commands  (in a Mac terminal: aicar <command>)
                          Used by _to_crosswalk() / _pass_crosswalk() (to_crosswalk / pass_crosswalk stay as they are)
   line [new|add]         register the lane lines: drag boxes around pieces of line in a few places. The reflection cut is then
                          set to this venue's paint (the other filters stay on)
-  stoppoint [new|add|more X]   register stop points: stand the car where it should stop, drag a box around the line end / line across /
-                         corner ahead (n = next point, up to A-Z). more X: more views of point X. In course.py: go_to("A")
+  stoppoint [new|add]    register stop points by line shape: stand the car where it should stop and press the number of a
+                         shape listed (a line end, a line across, a corner). In course.py: go_to("A") (STOP_POINTS_ON = True)
   set                    edit the driving settings file (lane_follow.py), then aicar push
 
 [camera / recordings]
@@ -642,7 +622,8 @@ AICAR commands  (in a Mac terminal: aicar <command>)
   fetch-log [name|latest]   bring a drive log to the Mac and show what each action did and how it ended
   drive-log [on|off|toggle] keep a log of every drive or not (on by default). With nothing: show which
   fetch [name|latest]    fetch a recording into the Mac runs/ folder
-  timing [frames]        where each frame's time goes on the Pi: camera, detection, the browser view (motor and servo not touched)
+  timing [frames] [follow|go]   where each frame's time goes on the Pi, per part of detection, on a lane follow or a
+                         junction ahead (go). Motor and servo not touched
   end-report [N]         where each cm= action really ended in the last N drives (5 by default): target, cm at the end, error, speed
   replay [name|latest] [--set K=V]   re-analyse a recording on the Mac and open the video
   clean-runs [N]         delete Pi recordings except the last N (5 by default)
@@ -713,10 +694,10 @@ case "$cmd" in
     button)      cmd_button "$@" ;;
     replay)      cmd_replay "$@" ;;
     end-report)  cmd_end_report "$@" ;;
-    timing)      [[ "${1:-120}" =~ ^[0-9]+$ ]] || die "Usage: aicar timing [frames]"
+    timing)      [[ "${1:-120}" =~ ^[0-9]+$ && "${2:-follow}" =~ ^(follow|go)$ ]] || die "Usage: aicar timing [frames] [follow|go]"
                  run "$DRIVING" && die "A drive is running and holds the camera. aicar stop first"
                  cmd_push >/dev/null || exit 1
-                 run "$(in_dir "$PY -u frame_timing.py ${1:-120}")" ;;
+                 run "$(in_dir "$PY -u frame_timing.py ${1:-120} --course ${2:-follow}")" ;;
     led)         cmd_led "$@" ;;
     autostart)   cmd_autostart "$@" ;;
     clean-runs)  cmd_clean_runs "$@" ;;

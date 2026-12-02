@@ -201,7 +201,7 @@ menu_register() {
         '3|신호등 등록|빨간불, 초록불에 상자|v=$(ask_pick "new 또는 add (엔터 = new): " new new add) && $A light "$v"' \
         '4|횡단보도 등록|줄무늬에 상자, 2~3가지 거리에서|v=$(ask_pick "new 또는 add (엔터 = new): " new new add) && $A crosswalk "$v"' \
         '5|차선 등록|선 조각에 상자, 반사광 기준 자동|v=$(ask_pick "new 또는 add (엔터 = new): " new new add) && $A line "$v"' \
-        '6|정지 지점 등록|차를 멈출 자리에 놓고 상자 (go_to용)|v=$(ask_pick "new 또는 add (엔터 = new): " new new add) && $A stoppoint "$v"'
+        '6|정지 지점 등록|차를 멈출 자리에 놓고 보이는 선 모양 번호 고르기 (go_to용)|v=$(ask_pick "new 또는 add (엔터 = new): " new new add) && $A stoppoint "$v"'
 }
 
 menu_settings() {

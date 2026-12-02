@@ -12,10 +12,7 @@ Crosswalk: put the car on the lane before the crosswalk and drag a box around it
        to_crosswalk() and pass_crosswalk() stay as they are.
 Line: drag boxes around lane lines, in a few places (straight, curve, under bright lights). The reflection
        cut is then set to how crisp this venue's paint is. The other filters stay on.
-Stop: stand the car exactly where it should stop, and drag a box around what marks the place ahead (the
-       lane's line end, the line across, a corner). That is stop point A. Move it 1-2 cm and drag again for a
-       surer match. Or drag a wide box over just the road part (leave out people and things beside it):
-       that road area is matched as a whole. n starts the next point (B, C, ...). In course.py: go_to("A").
+Stop: stand the car where it should stop and pick one of the line shapes listed (tune_stop.py: no boxes).
 
 Left: camera with what is found now. Right: the registered views so far.
 """
@@ -45,17 +42,6 @@ HELP = {
   where ceiling lights reflect on the mat. Each box is one sample.
 
     Enter (twice)   save and quit         u   undo the last sample
-    q (twice)       quit without saving
-""",
-    "stop": """
-  Stand the car exactly where it should stop. Drag a box around what marks the place ahead:
-  the lane's line end, the line across, or a corner. Move the car 1-2 cm and drag again (2-3 views).
-  Then n for the next stop point, and so on. Use them in course.py as go_to("A").
-  Or drag a wide box over just the road part (not people or things beside the road): that road
-  area is matched as a whole, more strictly. Good where no one mark stands out.
-
-    n               next stop point (A, B, C, ...)
-    Enter (twice)   save and quit         u   undo the last view
     q (twice)       quit without saving
 """,
     "crosswalk": """
@@ -156,55 +142,27 @@ def line_sample(frame, box):
         f"line: edge {sharp:.2f}, width {np.median(widths):.2f} lane, contrast {contrast:.0f}"
 
 
-def frame_mask(frame):
-    """What stop points are matched on, frame size: the detector's line mask, and the picture's edges above it."""
-    det = settled(frame)
-    top = int(lf.FRAME_H * lf.ROI_TOP)
-    full = np.zeros(frame.shape[:2], np.uint8)
-    full[top:] = det.mask
-    full[:top] = landmarks.edges_above(frame, 0, top)
-    return full
-
-
-LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-
-
-def next_name(model):
-    """The first letter A-Z not registered yet, or None when all 26 are."""
-    names = set(model.names())
-    return next((c for c in LETTERS if c not in names), None)
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("kind", choices=("light", "crosswalk", "line", "stop"))
     ap.add_argument("--add", action="store_true", help="add to the saved one")
-    ap.add_argument("--point", help="stop: add views to this registered point (A-Z)")
     args = ap.parse_args()
     kind = args.kind
-    cls = {"light": landmarks.LightModel, "crosswalk": landmarks.CrosswalkModel, "line": landmarks.LineModel, "stop": landmarks.StopModel}[kind]
-    path = {"light": landmarks.LIGHT_FILE, "crosswalk": landmarks.XWALK_FILE, "line": landmarks.LINE_FILE, "stop": landmarks.STOP_FILE}[kind]
+    if kind == "stop":      # Stop points are picked from the line shapes in view, not boxed: their own tool.
+        import tune_stop
+        return tune_stop.main(args.add)
+    cls = {"light": landmarks.LightModel, "crosswalk": landmarks.CrosswalkModel, "line": landmarks.LineModel}[kind]
+    path = {"light": landmarks.LIGHT_FILE, "crosswalk": landmarks.XWALK_FILE, "line": landmarks.LINE_FILE}[kind]
     saved = cls.load() if args.add else None
     model = saved or cls()
-    count = lambda: (len(model.samples) if kind in ("light", "line") else len(model.views) if kind == "crosswalk"
-                     else sum(len(p["views"]) for p in model.points.values()))
-    name = next_name(model) if kind == "stop" else None
-    if kind == "stop" and args.point:
-        name = args.point.strip().upper()
-        if len(name) != 1 or name not in LETTERS:
-            sys.exit(f"  --point must be one letter A-Z ({args.point})")
-        have = len(model.points.get(name, {}).get("views", []))
-        print(f"\n  More views for stop point {name} ({have} so far)." if have else f"\n  Stop point {name} is new.")
-    elif kind == "stop" and name is None:
-        sys.exit("  All 26 stop points (A-Z) are registered. Add views to one with: aicar stoppoint more")
-    added = []          # Stop points: the names in the order views were added, for undo.
+    count = lambda: len(model.samples) if kind in ("light", "line") else len(model.views)
     print(f"\n  {'Adding to the saved' if saved else 'New'} {kind}{f' ({count()} saved)' if saved else ''}. Enter saves, q leaves the saved one as it is.")
     print(HELP[kind])
     if lf.CAMERA_LOCK is None:
         print("  [warning] Exposure is not locked. Run aicar calibrate first for steadier results.\n")
 
     cam = lf.open_camera()
-    keys = "drag a box (a mark, or the road area) · n next point · u undo · Enter twice save · q twice quit" if kind == "stop" else "drag a box · u undo · Enter twice save · q twice quit without saving"
+    keys = "drag a box · u undo · Enter twice save · q twice quit without saving"
     stream = lf.Stream(8000, f"AICAR {kind}", keys, confirm="\nq", drag_share=0.5)
     traffic, det = lf.TrafficLight(), lf.LaneDetector()
 
@@ -232,37 +190,15 @@ def main():
                 _, _, view = det(frame, draw=True)
                 if kind == "crosswalk":
                     found = f"crosswalk {'FOUND' if det.xwalk2_y is not None else '-'}"
-                elif kind == "line":
-                    found = f"reflection cut {model.reflect_cut():.2f}" if model.samples else "reflection cut (default)"
                 else:
-                    top = int(lf.FRAME_H * lf.ROI_TOP)
-                    seen = []
-                    for nm in model.names():
-                        pic, pic_top = landmarks.stop_view(frame, det.mask, top, model.top_y([nm]))
-                        hit = model.find(nm, pic, pic_top)
-                        target = model.view_y(nm, hit["view"]) if hit else model.stop_y(nm)    # Each view's own place.
-                        if hit:
-                            # The same test the drive uses (go_to): the center has come down to where it was, and a whole view is full size.
-                            yc = hit["y"] + hit["h"] / 2
-                            here = yc >= target - 1 and landmarks.StopModel.close_enough(hit)
-                            left = max(lf.floor_cm(yc) - lf.floor_cm(target), 0.0)
-                            tag = "STOP HERE" if here else f"{left:.1f}cm to go"
-                            view.rectangle((hit["x"], hit["y"]), (hit["x"] + hit["w"], hit["y"] + hit["h"]), lf.C_AT, 2)
-                            lf.chip(view, f"{nm} {hit['score']:.2f} {tag}", hit["x"], max(hit["y"] - 22, 0), lf.C_AT, 0.4)
-                            seen.append(f"{nm} {tag}")
-                        lf.dashed_hline(view, int(target), lf.C_AT, dash=10, gap=6)
-                    found = f"registering {name}  |  " + (", ".join(seen) if seen else "no point in view")
+                    found = f"reflection cut {model.reflect_cut():.2f}" if model.samples else "reflection cut (default)"
             side = lf.Canvas(frame.shape[:2], fill=0)     # Black panel of text: commands only.
             if kind == "light":
                 lines = [f"{s['color']}  area {s['area']}  hue {s['h'][0]}..{s['h'][1]}" for s in model.samples]
             elif kind == "crosswalk":
                 lines = [f"view {k + 1}: {len(v['stripes'])} stripes" for k, v in enumerate(model.views)]
-            elif kind == "line":
-                lines = [f"sample {k + 1}: edge {s['sharp']:.2f} width {s['width']:.2f} contrast {s['contrast']:.0f}" for k, s in enumerate(model.samples)]
             else:
-                lines = [f"{nm}: {sum(1 for v in model.points[nm]['views'] if v.get('whole'))} road area + "
-                         f"{sum(1 for v in model.points[nm]['views'] if not v.get('whole'))} box views" for nm in model.names()]
-                lines += [f"(next: {name}  drag a mark or the road area)", "push the car by hand: the view", "shows how far to its stop"]
+                lines = [f"sample {k + 1}: edge {s['sharp']:.2f} width {s['width']:.2f} contrast {s['contrast']:.0f}" for k, s in enumerate(model.samples)]
             for k, text in enumerate(lines[-10:]):
                 side.putText(text, (10, 30 + 26 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
             view.putText(f"{count()} registered  |  {found}", (10, lf.FRAME_H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2)
@@ -285,37 +221,14 @@ def main():
                     if stripes:
                         model.views.append({"stripes": stripes})
                         note = f"Added: {note}"
-                elif kind == "line":
+                else:
                     sample, note = line_sample(shot, box)
                     if sample:
                         model.samples.append(sample)
                         note = f"Added: {note}"
-                else:
-                    x0, y0 = int(box[0] * lf.FRAME_W), int(box[1] * lf.FRAME_H)
-                    x1, y1 = int(box[2] * lf.FRAME_W), int(box[3] * lf.FRAME_H)
-                    # Any box: inside the line area it is matched on the lines, above it on the picture's edges.
-                    x0, x1 = sorted((min(max(x0, 0), lf.FRAME_W - 8), min(max(x1, 0), lf.FRAME_W)))
-                    y0, y1 = sorted((min(max(y0, 0), lf.FRAME_H - 8), min(max(y1, 0), lf.FRAME_H)))
-                    x1, y1 = max(x1, x0 + 8), max(y1, y0 + 8)
-                    ok, note = model.add(name, frame_mask(shot), (x0, y0, x1 - x0, y1 - y0))
-                    if ok:
-                        added.append(name)
-                        note = f"Added {'road area' if model.points[name]['views'][-1].get('whole') else 'mark'}: {note}"
             for key in stream.read_keys(terminal=False).lower() + (sys.stdin.read(1).lower() if lf.select.select([sys.stdin], [], [], 0)[0] else ""):
-                if key == "n" and kind == "stop":
-                    if name in model.points:
-                        nxt = next_name(model)
-                        if nxt is None:
-                            note = "All 26 stop points (A-Z) are registered"
-                            continue
-                        name = nxt
-                    note = f"Next stop point: {name}"
-                elif key == "u":
-                    if kind == "stop":
-                        if added:
-                            model.undo(added.pop())
-                            note = "Last view undone"
-                    elif kind in ("light", "line") and model.samples:
+                if key == "u":
+                    if kind in ("light", "line") and model.samples:
                         model.samples.pop()
                         note = f"Last one undone ({count()} left)"
                     elif kind == "crosswalk" and model.views:
@@ -326,8 +239,7 @@ def main():
                         note = "Nothing registered yet, nothing to save"
                         continue
                     model.save()
-                    extra = f" ({', '.join(model.names())})" if kind == "stop" else ""
-                    print(f"\n\n  Saved: {count()} in {path.name}{extra}. Used from the next drive.")
+                    print(f"\n\n  Saved: {count()} in {path.name}. Used from the next drive.")
                     if kind == "light":
                         missing = {"red", "green"} - model.colors()
                         if missing:

@@ -10,8 +10,10 @@ gets blur, noise, uneven light, glare spots and JPEG, so a method that only work
 """
 import argparse
 import contextlib
+import hashlib
 import io
 import math
+import re
 import sys
 import time
 from pathlib import Path
@@ -62,6 +64,12 @@ TRACKS = {
     "tight": [("S", 60), ("R", 36, 90), ("S", 30), ("L", 36, 90), ("S", 30), ("R", 36, 180), ("S", 60)],
     "wiggle": [("S", 40)] + [("L", 60, 25), ("R", 60, 50), ("L", 60, 25)] * 4 + [("S", 40)],
 }
+# Tracks for the junction scenarios only (not in the follow table, whose numbers stay comparable): curves the car can
+# follow at course.py's STEER_MAX of 12 degrees (radius 66 cm or more), so a false junction is not a lane it cannot drive.
+SCENARIO_TRACKS = {
+    "gentle": [("S", 60), ("L", 100, 45), ("R", 100, 90), ("L", 100, 45), ("S", 60)],
+    "gentle_glare": [("S", 60), ("L", 100, 45), ("R", 100, 90), ("L", 100, 45), ("S", 60)],
+}
 RUN_OUT = 150           # cm of straight lane drawn past the finish, so the car does not lose the lane just before it.
 FEATURES = {      # Extra paint on some tracks, in the trouble spots of a real arena.
     "straight": {"junctions": [150, 300], "crosswalk": [220]},
@@ -69,14 +77,16 @@ FEATURES = {      # Extra paint on some tracks, in the trouble spots of a real a
     "s": {"dashed": True},
     "tight": {},
     "wiggle": {"glare": True, "junctions": [200]},
+    "gentle_glare": {"glare": True},
 }
 
 
 class Track:
     def __init__(self, name, lane_cm=lf.LANE_CM, seed=0):
         self.name = name
-        self.finish = len(centerline(TRACKS[name])) - 1        # Index of the finish line.
-        self.c = centerline(TRACKS[name] + [("S", RUN_OUT)])
+        segments = TRACKS[name] if name in TRACKS else SCENARIO_TRACKS[name]
+        self.finish = len(centerline(segments)) - 1        # Index of the finish line.
+        self.c = centerline(segments + [("S", RUN_OUT)])
         self.lane = lane_cm
         feat = FEATURES.get(name, {})
         rng = np.random.default_rng(seed)
@@ -162,8 +172,9 @@ class Camera:
         rx, ry = math.sin(th), -math.cos(th)
         wx = cxw + self.Z * fx + self.X * rx
         wy = cyw + self.Z * fy + self.X * ry
-        mx = ((wx - track.x0) / RES).astype(np.float32)
-        my = ((track.y0 + track.h * RES - wy) / RES).astype(np.float32)
+        res = getattr(track, "res", RES)
+        mx = ((wx - track.x0) / res).astype(np.float32)
+        my = ((track.y0 + track.h * res - wy) / res).astype(np.float32)
         g = cv2.remap(track.img, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=28)
         g = g.astype(np.float32)
         g[self.sky] = 100       # The wall above the horizon.
@@ -366,6 +377,217 @@ def accuracy(track_name, model, seed=0, step_cm=1.0, wobble_cm=4.0, wobble_deg=8
             "offset_p95": float(np.percentile(errs_o, 95)) if errs_o else 1.0, "ms": float(np.mean(times) * 1e3)}
 
 
+# --- Junction arena: straight roads that meet, and courses run on them with the real course.py actions ---
+# The car always drives north up the main road (x = 0) from y = 0. A junction at s cm: the crossing road's center line is
+# at y = s, and the main lane's own lines end at y = s - lane/2 (the near edge of the crossing road).
+JUNCTION_KINDS = ("T", "plus", "L_left", "L_right", "side_left", "side_right")
+ARM_CM = 150            # How far a crossing road reaches to each side.
+ARENA_RES = 0.15        # cm per pixel of the arena's floor picture: fine enough that tape just in front of the camera (about
+                        # 22 px per cm there) keeps crisp edges, as the real camera's does (focus about 15 cm). At RES 0.5 one
+                        # floor pixel spread over 11 screen pixels, and a lane end close ahead read as a soft reflection.
+
+
+class Arena:
+    """Roads painted as areas; the tape is their boundary, so T, +, L and side junctions get the right lines by themselves:
+    lane lines end where roads meet, the far edge of the crossing road is the line across, an L's outer edge runs on."""
+
+    def __init__(self, junctions, length=None, lane_cm=lf.LANE_CM, seed=0, dashed=False):
+        self.lane, self.glare = lane_cm, False
+        self.res = RES_A = ARENA_RES
+        self.junctions = sorted(junctions.items())          # [(s_cm, kind)]
+        last_s, last_kind = self.junctions[-1] if self.junctions else (400, "plus")
+        ends = last_kind in ("T", "L_left", "L_right")
+        top = last_s if ends else (length or last_s + 250)
+        self.c = centerline([("S", top + 200)])               # Main road center, from 200 cm behind the start.
+        self.c[:, 1] -= 200
+        self.c = self.c[self.c[:, 1] <= top]
+        self.finish = len(self.c) - 1
+        self.length = top
+        pad = ARM_CM + 40.0
+        self.x0, self.y0 = -pad, -240.0
+        w = int(2 * pad / RES_A)
+        self.h = h = int((top + 120 - self.y0) / RES_A)
+        rng = np.random.default_rng(seed)
+        road = np.zeros((h, w), np.uint8)
+        P = lambda x, y: (int(round((x - self.x0) / RES_A)), int(round((self.y0 + h * RES_A - y) / RES_A)))
+        half = lane_cm / 2
+        cv2.rectangle(road, P(-half, self.y0 + 5), P(half, top), 255, -1)      # The main road, up to the last junction.
+        for s_cm, kind in self.junctions:
+            left = kind in ("T", "plus", "L_left", "side_left")
+            right = kind in ("T", "plus", "L_right", "side_right")
+            x_a = -ARM_CM if left else -half
+            x_b = ARM_CM if right else half
+            cv2.rectangle(road, P(x_a, s_cm + half), P(x_b, s_cm - half), 255, -1)
+        t = max(int(round(LINE_CM / RES_A)), 1)
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * t + 1, 2 * t + 1))
+        tape = cv2.dilate(road, k) & ~road
+        tape[:, :2] = tape[:, -2:] = 0
+        if dashed:      # The main lane's lines as 14 cm of paint and 10 cm gaps, up to 20 cm before the first junction.
+            first = self.junctions[0][0] if self.junctions else top
+            ys = self.y0 + h * RES_A - (np.arange(h) + 0.5) * RES_A
+            off = ((ys % 24) >= 14) & (ys < first - half - 20) & (ys > 0)
+            cols = slice(P(-half - 3, 0)[0], P(half + 3, 0)[0] + 1)
+            tape[off, cols] = 0
+        img = np.full((h, w), 28, np.uint8)
+        img = np.clip(img.astype(np.int16) + rng.normal(0, 3, img.shape).astype(np.int16), 0, 255).astype(np.uint8)
+        img[tape > 0] = 235
+        self.img = cv2.GaussianBlur(img, (0, 0), 0.6)
+
+    def lane_end(self, s_cm):
+        return s_cm - self.lane / 2
+
+    def lateral(self, x, y, k_hint):
+        k = int(np.clip(np.searchsorted(self.c[:, 1], y), 0, len(self.c) - 1))
+        return x, math.pi / 2, k        # Left positive is -x here; only the size is used.
+
+
+# Each scenario: junctions {s_cm: kind}, the course (built from course.py's own actions), and what should happen:
+# "stops" are the junctions (s_cm) the car should stop before, in order, at the course's cm (default LANEEND_BASE_CM).
+SCENARIOS = {
+    "T_stop": {"junctions": {200: "T"}, "course": lambda: [cs.go(), cs.stop(1)], "stops": [200]},
+    "L_left_stop": {"junctions": {200: "L_left"}, "course": lambda: [cs.go(), cs.stop(1)], "stops": [200]},
+    "L_right_stop": {"junctions": {200: "L_right"}, "course": lambda: [cs.go(), cs.stop(1)], "stops": [200]},
+    "plus_stop": {"junctions": {200: "plus"}, "course": lambda: [cs.go(), cs.stop(1)], "stops": [200]},
+    "dashed_T": {"junctions": {220: "T"}, "course": lambda: [cs.go(), cs.stop(1)], "stops": [220], "dashed": True},
+    "side_pass_nth2": {"junctions": {150: "side_right", 320: "T"}, "course": lambda: [cs.go(nth=2), cs.stop(1)], "stops": [320]},
+    # cross(): to the junction, then straight over it; then go() to the next one.
+    "cross_then_go": {"junctions": {150: "plus", 330: "T"}, "course": lambda: [*cs.cross(), cs.go(), cs.stop(1)], "stops": [150, 330]},
+    # go(); go(): the second go() passes the junction the first one stopped at and ends at the next.
+    "go_go": {"junctions": {150: "plus", 330: "T"}, "course": lambda: [cs.go(), cs.stop(0.5), cs.go(), cs.stop(1)], "stops": [150, 330]},
+    "far_stop_25": {"junctions": {220: "T"}, "course": lambda: [cs.go(cm=25), cs.stop(1)], "stops": [220], "cm": 25},
+    # (The oval's 50 cm curves need more than course.py's STEER_MAX of 12 degrees: the car leaves the lane whatever the
+    # junction test does. The gentle curves can be driven, with and without ceiling-light glare on the mat.)
+    "no_junction_glare": {"track": "gentle_glare", "course": lambda: [cs.to_junction(sec=8), cs.stop(1)], "stops": []},
+    "no_junction_curves": {"track": "gentle", "course": lambda: [cs.to_junction(sec=8), cs.stop(1)], "stops": []},
+    # Stop points by line shape (go_to): registered here as aicar stoppoint would save them.
+    "stop_point_T": {"junctions": {220: "T"}, "course": lambda: [cs.go_to("A"), cs.stop(1)], "stops": [220], "cm": 12,
+                     "points": {"A": {"kind": "end_L", "z": 12.0, "deg": None, "type": "T",
+                                      "context": [{"kind": "end_R", "dz": 0.0}, {"kind": "cross", "dz": 20.0}]}}},
+    "stop_point_offset": {"junctions": {220: "T"}, "course": lambda: [cs.go_to("A", offset=5), cs.stop(1)], "stops": [220], "cm": 7,
+                          "points": {"A": {"kind": "end_L", "z": 12.0, "deg": None, "type": "T", "context": []}}},
+    "stop_point_nth2": {"junctions": {150: "side_right", 320: "T"}, "course": lambda: [cs.go_to("A", nth=2), cs.stop(1)],
+                        "stops": [320], "cm": 10, "points": {"A": {"kind": "end_R", "z": 10.0, "deg": None, "type": None, "context": []}}},
+}
+DONE_LINE = re.compile(r"\[(\d+) done\] (.*?) \((\d+\.\d)s\)")
+
+
+def front(x, y, th):
+    """The car front: the camera plus the camera-to-front distance lane_follow uses (LANEEND_OFFSET_CM)."""
+    d = CAM_AHEAD - lf.LANEEND_OFFSET_CM
+    return x + d * math.cos(th), y + d * math.sin(th)
+
+
+@_keeps_settings
+def run_course(name, seed=0, fps=FPS, digest=False, mismatch=True):
+    """One scenario with the real course actions and course.py's settings (SPEED, STEER_MAX, style...). Returns the metrics."""
+    sc = SCENARIOS[name]
+    for k, v in PI_VISION.items():
+        setattr(lf, {"lane_width_px": "LANE_WIDTH_PX", "horizon_y": "HORIZON_Y", "camera_x": "CAMERA_X"}[k], v)
+    lf.LINE_COLOR, lf.WHITE_THR, lf.LINE_MODEL, lf.XWALK_MODEL, lf.STOP_MODEL, lf.LIGHT_MODEL = "white", None, None, None, None, None
+    world = Track(sc["track"], seed=seed) if "track" in sc else Arena(sc["junctions"], seed=seed, dashed=sc.get("dashed", False))
+    stops_on = cs.STOP_POINTS_ON
+    if "points" in sc:
+        import landmarks
+        lf.STOP_MODEL = landmarks.StopModel()
+        lf.STOP_MODEL.points = {k: dict(v) for k, v in sc["points"].items()}
+        cs.STOP_POINTS_ON = True        # go_to() uses the stop points only with this on (course.py).
+    rng = np.random.default_rng(seed + 1)
+    off = (rng.uniform(-4, 4), rng.uniform(-0.03, 0.03), rng.uniform(-0.015, 0.015)) if mismatch else (0, 0, 0)
+    cam = Camera(lf.HORIZON_Y + off[0], lf.LANE_WIDTH_PX * (1 + off[1]), lf.CAMERA_X + off[2], seed=seed)
+    try:
+        steps = cs._flat(sc["course"]() + [cs.finish()])
+    finally:
+        cs.STOP_POINTS_ON = stops_on
+    with contextlib.redirect_stdout(io.StringIO()):
+        d = lf.Driver(steps, base_speed=cs.SPEED)
+    x, y, th = float(world.c[0, 0]), max(float(world.c[0, 1]), 0.0) if isinstance(world, Arena) else float(world.c[0, 1]), float(world.c[0, 2])
+    x += rng.uniform(-1.5, 1.5)
+    k, t, dt = 0, 0.0, 1 / fps
+    steer_now, cmd_now = 0.0, 0.0
+    ends, lefts, steers, times = [], 0, [], []
+    h = hashlib.sha1()
+    limit = 40.0
+    result = "running"
+    while t < limit and not d.done:
+        frame = cam.render(world, x, y, th, t)
+        buf = io.StringIO()
+        a = time.perf_counter()
+        with contextlib.redirect_stdout(buf):
+            s, cmd, _ = d.tick(frame, t)
+        times.append(time.perf_counter() - a)
+        for m in DONE_LINE.finditer(buf.getvalue()):
+            i = int(m.group(1)) - 1
+            fx, fy = front(x, y, th)
+            ends.append({"step": i + 1, "do": steps[i]["do"], "until": steps[i]["until"], "reason": m.group(2), "t": t, "front_y": fy})
+        if digest:
+            det = d.det
+            h.update(repr((None if det is None else tuple(round(float(v), 6) for v in det), d.detect.junction_y, d.detect.end_y,
+                           round(float(s), 6) if s is not None else None, round(float(cmd), 6))).encode())
+        th -= SPEED_CM * cmd_now / WHEELBASE * math.tan(math.radians(steer_now)) * dt
+        x += SPEED_CM * cmd_now * math.cos(th) * dt
+        y += SPEED_CM * cmd_now * math.sin(th) * dt
+        if s is not None:
+            steer_now = s
+        cmd_now = cmd
+        steers.append(steer_now)
+        t += dt
+        mx, my = x + WHEELBASE / 2 * math.cos(th), y + WHEELBASE / 2 * math.sin(th)
+        lat, _, k = world.lateral(mx, my, k)
+        if abs(lat) > world.lane / 2 + 2:
+            lefts += 1
+            result = "LEFT THE LANE"
+            break
+    if result == "running":
+        result = "finished" if d.done else "TIMED OUT"
+    # Stops: each junction ending (until=junction) is matched to the next expected stop, in order.
+    want = list(sc["stops"])
+    cm = sc.get("cm", lf.LANEEND_BASE_CM)
+    errors, false, missed = [], 0, 0
+    junction_ends = [e for e in ends if e["until"] in ("junction", "_stop") and "time" not in e["reason"]]
+    for e in junction_ends:
+        if want:
+            s_cm = want.pop(0)
+            left = world.lane_end(s_cm) - e["front_y"]       # True distance from the car front to the lane end then.
+            if abs(left - cm) > 15:
+                false += 1
+            else:
+                errors.append(left - cm)
+        else:
+            false += 1
+    missed = len(want)
+    # Junction types (v2): each counted junction against the arena's junction there, in order of the course.
+    truth = [k for _, k in getattr(world, "junctions", [])]
+    seen = [t for t, _, _ in d.course.jw.log] if d.course.jw is not None else []
+    types = [(a, b) for a, b in zip(seen, truth)]
+    st = np.array(steers) if steers else np.zeros(1)
+    return {"scenario": name, "seed": seed, "fps": fps, "result": result, "errors": errors, "false": false, "missed": missed,
+            "left": lefts, "saturated": float(np.mean(np.abs(st) >= cs.STEER_MAX - 0.05)) if cs.STEER_MAX else 0.0,
+            "flips": float(np.sum(np.diff(np.sign(st[np.abs(st) > 1])) != 0) / max(t, 1e-6)),
+            "ms": float(np.mean(times) * 1e3) if times else 0.0, "digest": h.hexdigest() if digest else None, "ends": ends,
+            "types": types}
+
+
+def scenario_table(names, seeds, fpss):
+    rows = []
+    for name in names:
+        for fps in fpss:
+            for seed in range(seeds):
+                r = run_course(name, seed, fps)
+                rows.append(r)
+                err = " ".join(f"{e:+.1f}" for e in r["errors"]) or "-"
+                print(f"{name:17s} fps {fps:4.0f} seed {seed}  {r['result']:13s} stop err {err:12s} false {r['false']}  missed {r['missed']}"
+                      f"  sat {r['saturated']:.0%}  flips {r['flips']:.1f}/s  {r['ms']:.1f}ms", flush=True)
+    errs = [abs(e) for r in rows for e in r["errors"]]
+    typed = [t for r in rows for t in r.get("types", [])]
+    if typed:
+        print(f"junction type right {sum(a == b for a, b in typed)}/{len(typed)}: "
+              + ", ".join(sorted({f'{b}->{a}' for a, b in typed if a != b})) or "all right")
+    print(f"\n== {len(rows)} runs: false {sum(r['false'] for r in rows)}  missed {sum(r['missed'] for r in rows)}  "
+          f"left the lane {sum(r['left'] for r in rows)}  stop |err| mean {np.mean(errs) if errs else 0:.2f}cm  "
+          f"p95 {np.percentile(errs, 95) if errs else 0:.2f}cm  worst {max(errs) if errs else 0:.2f}cm")
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--track", nargs="*", default=list(TRACKS))
@@ -375,7 +597,20 @@ def main():
     ap.add_argument("--seeds", type=int, default=2)
     ap.add_argument("--video")
     ap.add_argument("--accuracy", action="store_true", help="open loop: detection error against the true lane, no steering")
+    ap.add_argument("--scenarios", nargs="*", help="junction scenarios with the real course actions (none given: all)")
+    ap.add_argument("--fps", type=float, nargs="*", default=[30.0, 15.0], help="frame rates for --scenarios")
+    ap.add_argument("--digest", nargs="*", help="print a hash of every frame's decisions for these scenarios (seed 0, 30 fps)")
+    ap.add_argument("--engine", choices=("v1", "v2"), help="junction engine for --scenarios / --digest (default: lane_follow's)")
     args = ap.parse_args()
+    if args.engine:
+        lf.JUNCTION_ENGINE = args.engine
+    if args.digest is not None:
+        for name in args.digest or list(SCENARIOS):
+            print(name, run_course(name, 0, 30.0, digest=True)["digest"], flush=True)
+        return
+    if args.scenarios is not None:
+        scenario_table(args.scenarios or list(SCENARIOS), args.seeds, args.fps)
+        return
     if args.accuracy:
         for model in args.model:
             rs = [accuracy(t, model, seed) for t in args.track for seed in range(args.seeds)]

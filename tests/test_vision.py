@@ -2884,9 +2884,10 @@ def test_safe_settings():
         # Through the real loaders and savers.
         stop_file = Path(tmp) / "stops.json"
         m = lm.StopModel()
-        m.points = {"A": {"views": [], "y": 300}}
+        pa = {"kind": "end_L", "z": 12.0, "deg": None, "context": [], "type": "T"}
+        m.points = {"A": dict(pa)}
         m.save(stop_file)
-        m.points = {"A": {"views": [], "y": 300}, "B": {"views": [], "y": 280}}
+        m.points = {"A": dict(pa), "B": dict(pa, z=20.0)}
         m.save(stop_file)
         stop_file.write_text(stop_file.read_text()[:25])
         with quiet():
@@ -4150,10 +4151,8 @@ def test_landmarks():
 def test_line_and_stop_points():
     print("[registered lane lines and stop points]")
     import landmarks
-    import course as cs
     import tune_landmark as tl
-    old_line, old_stop, old_on = lf.LINE_MODEL, lf.STOP_MODEL, cs.STOP_POINTS_ON
-    cs.STOP_POINTS_ON = True        # The stop-point search, whatever course.py has it set to.
+    old_line = lf.LINE_MODEL
     try:
         img = lane_frame()
         l, r = lane_x(300)
@@ -4172,112 +4171,113 @@ def test_line_and_stop_points():
         check("line: with lines registered, the reflection is still left out", d.reflections and det is not None)
         lf.LINE_MODEL = old_line
 
-        # Stop point: an L corner registered where the car stood; replayed as it comes closer, go_to ends there.
-        def corner(y):
-            img = lane_frame()
-            x = int(W * 0.25)
-            cv2.line(img, (x, y), (x + 120, y), (235, 235, 235), 8)
-            cv2.line(img, (x, y), (x, min(y + 60, H - 1)), (235, 235, 235), 8)
-            return img
-        stop_y = 300
-        model = landmarks.StopModel()
-        ok, note = model.add("A", tl.frame_mask(corner(stop_y)), (int(W * 0.25) - 20, stop_y - 20, 160, 70))
-        check("stop: a corner is registered", ok, note)
-        bad, why = landmarks.StopModel().add("B", np.zeros((H, W), np.uint8), (100, 200, 80, 60))
-        check("stop: an empty box is kept, with a warning (no limit on what is dragged)", bad and "warning" in why, why)
-        hi = tl.frame_mask(corner(stop_y))
-        ok2, why2 = landmarks.StopModel().add("C", hi, (10, 5, 200, 80))
-        check("stop: a box above the line area is taken (matched on edges)", ok2, why2)
-        lf.STOP_MODEL = model
-        steps = cs._flat([cs.go_to("A", blind_sec=0), finish()])
-        with quiet():
-            dr = lf.Driver(steps)
-            ended = None
-            for k, y in enumerate(range(200, 330, 4)):
-                dr.tick(corner(y), k / 30)
-                if ended is None and dr.course.idx >= 1:
-                    ended = y
-        check("stop: go_to ends when the corner comes to where it was registered", ended is not None and abs(ended - stop_y) <= 16, ended)
-        plus = lane_frame()
-        cv2.line(plus, (int(W * 0.6), 260), (int(W * 0.6) + 80, 260), (235, 235, 235), 8)
-        cv2.line(plus, (int(W * 0.6) + 40, 230), (int(W * 0.6) + 40, 300), (235, 235, 235), 8)
-        model.add("B", tl.frame_mask(plus), (int(W * 0.6) - 20, 220, 120, 90))
-        with quiet():
-            dr = lf.Driver(cs._flat([cs.go_to("b|a", blind_sec=0), finish()]))
-            either = None
-            for k, y in enumerate(range(200, 330, 4)):
-                dr.tick(corner(y), k / 30)
-                if either is None and dr.course.idx >= 1:
-                    either = y
-        check('stop: go_to("b|a") stops at whichever comes first (here A)', either is not None and abs(either - stop_y) <= 16, either)
-        try:
-            cs.go_to("")
-            refused = False
-        except ValueError:
-            refused = True
-        check("stop: go_to needs a name", refused)
-        check("stop: go_to keeps the name and offset", [(s["until"], s["stop"], s["stop_cm"]) for s in cs._flat([cs.go_to("B", offset=3)])] == [("_stop", "B", 3)])
-        cs.STOP_POINTS_ON = False
-        check("stop: STOP_POINTS_ON = False makes go_to() a go() (lane end)", cs._flat([cs.go_to("A|B", steer=8)])[0]["until"] == "junction")
     finally:
-        lf.LINE_MODEL, lf.STOP_MODEL, cs.STOP_POINTS_ON = old_line, old_stop, old_on
+        lf.LINE_MODEL = old_line
 
 
 def test_stop_point_details():
-    print("\n[stop points: glints, near/far views, any heading, full points, the stop log]")
+    print("\n[stop points by line shape: saved file, list, matching, nth=, offset=]")
+    import json
+    import tempfile
     import landmarks
-    import tune_landmark as tl
-    img = np.zeros((200, 300), np.uint8)
-    cv2.line(img, (20, 150), (280, 150), 255, 8)
-    cv2.ellipse(img, (150, 60), (10, 6), 0, 0, 360, 255, -1)
-    out = landmarks.drop_spots(img, landmarks.STOP_SPOT_PX)
-    check("glints: a small blob is dropped, a painted line is kept", out[60, 150] == 0 and out[150, 150] == 255)
-
-    def corner(y, x0):
-        f = lane_frame()
-        cv2.line(f, (x0, y), (x0 + 120, y), (235, 235, 235), 8)
-        cv2.line(f, (x0, y), (x0, min(y + 60, H - 1)), (235, 235, 235), 8)
-        return f
+    import junction as J
     m = landmarks.StopModel()
-    box = (int(W * 0.25) - 20, 280, 160, 70)
-    m.add("A", tl.frame_mask(corner(300, int(W * 0.25))), box)
-    top = int(H * lf.ROI_TOP)
-    with quiet():
-        d = lf.LaneDetector()
-        for _ in range(3):
-            d(corner(300, int(W * 0.25) + 70), draw=False)
-    hit = m.find("A", d.mask, top, wide=False)
-    check("any heading: the same mark 70 px to the side, at its height, is found by the near check", hit is not None and abs(hit["y"] + hit["h"] / 2 - m.view_y("A", 0)) < 6, hit)
-    check("a clear match may count as the stop, a weak one may not",
-          landmarks.StopModel.close_enough({"score": 0.9, "scale": 1.0}) and not landmarks.StopModel.close_enough({"score": 0.8, "scale": 1.0}))
-    old_max = landmarks.STOP_MAX_VIEWS
-    landmarks.STOP_MAX_VIEWS = 8        # A limit, when one is set: far views go first.
-    far = landmarks.StopModel()
-    mask = tl.frame_mask(corner(300, int(W * 0.25)))
-    for k in range(landmarks.STOP_MAX_VIEWS):
-        far.add("A", mask, (10 + k, 20, 200, 80))       # Far boxes (above the line area)...
-    far.add("A", mask, box)                             # ... then a near one.
-    far.add("A", mask, (12, 22, 200, 80))
-    near = far.near_views("A")
-    check("near / far: a box on the floor is near, one above the line area is far", len(near) == 1)
-    check("full point: far views go first, the near one is kept", len(far.points["A"]["views"]) == landmarks.STOP_MAX_VIEWS and len(near) == 1)
-    landmarks.STOP_MAX_VIEWS = old_max
-    many = landmarks.StopModel()
-    for k in range(20):
-        many.add("A", mask, (box[0] + k % 5, box[1], box[2], box[3]))
-    check("no view limit: all 20 views are kept", len(many.points["A"]["views"]) == 20 and len(many.templates("A")) == 20)
-    picks = [many._home_views("A", list(range(20))) for _ in range(3)]
-    check("many views: the near check tries STOP_HOME_PER_FRAME a frame, and over frames all of them",
-          all(len(p) == landmarks.STOP_HOME_PER_FRAME for p in picks) and len(set(sum(picks, []))) >= 16, picks)
-    note = landmarks.StopModel().add("B", mask, (10, 20, 200, 80))[1]
-    check("a far box says it only shows the point is ahead", "far box" in note, note)
-    d = lf.Driver([finish()])
-    path = Path(tempfile.mkdtemp()) / "stops.csv"
-    d.save_stop_log(path)
-    check("stop log: nothing is written without go_to()", not path.exists())
-    d.stop_log.append("1.000,0,A,0,1,0.900,1.000,200.0,200.0,0.0,1")
-    d.save_stop_log(path)
-    check("stop log: written with its header", path.read_text().startswith("t,step,name,view,near,score"))
+    note = m.add("A", ("end_L", 12.0, None), [("end_L", 12.0, None), ("end_R", 12.4, None), ("cross", 32.0, None), ("cross", 99.0, None)], "T")
+    p = m.points["A"]
+    check("model: the picked shape, its distance, the shapes near it (not itself, not far ones), the junction type",
+          p["kind"] == "end_L" and p["z"] == 12.0 and [c["kind"] for c in p["context"]] == ["end_R", "cross"] and p["type"] == "T", (p, note))
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "stops.json"
+        m.save(f)
+        back = landmarks.StopModel.load(f)
+        check("model: saved and read back", back is not None and back.points == m.points and not back.old)
+        f.write_text(json.dumps({"points": {"A": {"views": [{"patch": "00", "box": [0, 0, 1, 1]}]}}}))
+        old = landmarks.StopModel.load(f)
+        check("model: an old picture-kind stops.json is recognised, not used", isinstance(old, landmarks.OldStops) and old.names() == [])
+        f.write_text("{bad")
+        check("model: a broken file is nothing saved", landmarks.StopModel.load(f) is None)
+    check("list: one shape of a kind seen twice within 2 cm is listed once, nearest first",
+          J.listing([J.Feature("cross", 30.0), J.Feature("end_L", 12.0), J.Feature("cross", 31.0)]) == [("end_L", 12.0, None), ("cross", 30.0, None)])
+
+    def watch(points, scene, s_to=80, step=1.0):
+        model = landmarks.StopModel()
+        model.points = points
+        w = J.StopWatch(model)
+        s = 0.0
+        while s <= s_to:
+            w.update(scene(s), s)
+            s += step
+        return w
+
+    # Two left line ends ahead: only the second has a line across 20 cm past it, as registered. That one is followed.
+    pts = {"A": {"kind": "end_L", "z": 10.0, "deg": None, "type": None, "context": [{"kind": "cross", "dz": 20.0}]}}
+    scene = lambda s: [J.Feature("end_L", 40 - s), J.Feature("end_L", 60 - s), J.Feature("cross", 80 - s)]
+    w = watch(pts, scene, 10)
+    left, t = w.left("A")
+    check("match: of two like shapes, the one with the registered neighbours around it", t is not None and abs(t.z - 50) < 1.5, t and t.z)
+    check("match: cm still to go = its distance now minus the registered one", left is not None and abs(left - 40) < 1.5, left)
+    left5, _ = w.left("A", offset=5)
+    check("match: offset= 5 stops 5 cm farther on (5 cm more to go)", abs(left5 - left - 5) < 1e-6)
+    pts_corner = {"C": {"kind": "corner_R", "z": 15.0, "deg": 90.0, "type": None, "context": []}}
+    w = watch(pts_corner, lambda s: [J.Feature("corner_R", 50 - s, deg=40.0), J.Feature("corner_L", 45 - s, deg=90.0)], 10)
+    check("match: a corner of another angle or side is not it", w.left("C") == (None, None))
+    w = watch(pts, lambda s: [J.Feature("end_L", 40.0), J.Feature("cross", 60.0)], 10)
+    check("match: a shape that does not come closer as the car drives (a reflection) is not it", w.left("A") == (None, None))
+    w = watch({"A": dict(pts["A"], context=[])}, lambda s: [J.Feature("end_L", 40 - s), J.Feature("end_L", 70 - s)], 10)
+    _, first = w.left("A")
+    w.use("A")
+    _, second = w.left("A")
+    check("nth=: once one is passed (used), the next one is followed", first is not None and second is not None and second.id != first.id
+          and second.z > first.z, (first and first.z, second and second.z))
+
+    # The registration tool (tune_stop.py) on rendered frames: the list of shapes, and a pick measured over a few frames.
+    import math
+    import tune_stop
+    import sim
+    for k, v in sim.PI_VISION.items():
+        setattr(lf, {"lane_width_px": "LANE_WIDTH_PX", "horizon_y": "HORIZON_Y", "camera_x": "CAMERA_X"}[k], v)
+    try:
+        cam_model = sim.Camera(lf.HORIZON_Y, lf.LANE_WIDTH_PX, lf.CAMERA_X)
+        arena = sim.Arena({200: "T"})
+        front_to_end = 15.0
+        y_cam = arena.lane_end(200) - front_to_end + lf.LANEEND_OFFSET_CM - sim.CAM_AHEAD
+
+        old_reflect = lf.REFLECT_SHARP
+        lf.REFLECT_SHARP = None     # As tune_stop.py registers: standing still, without the reflection edge test.
+
+        class StillCam:     # The car standing still 15 cm before the T's lane end.
+            def capture_array(self):
+                return cam_model.render(arena, 0.0, y_cam, math.pi / 2, 0.0)
+        det = lf.LaneDetector()
+        with quiet():
+            for _ in range(4):
+                det(StillCam().capture_array(), draw=False)
+        listed = tune_stop.shapes(det, None)
+        ends = [z for k, z, _ in listed if k == "end_L"]
+        check("register: the list has the left lane end about 15 cm ahead", ends and abs(ends[0] - front_to_end) < 2.5, listed)
+        pick = next(x for x in listed if x[0] == "end_L")
+        with quiet():
+            feature, others, jtype = tune_stop.measure(StillCam(), det, pick)
+        check("register: a pick is measured over a few frames, with the shapes around it and the junction type",
+              feature is not None and abs(feature[1] - front_to_end) < 2.5 and jtype == "T" and len(others) >= 2, (feature, jtype, others))
+        model = landmarks.StopModel()
+        model.add("A", feature, others, jtype)
+        check("register: saved as stop point A, end_L", model.points["A"]["kind"] == "end_L" and model.points["A"]["context"])
+        lf.REFLECT_SHARP = old_reflect
+    finally:
+        lf.load_vision()
+
+    # End to end on rendered camera frames: registered as aicar stoppoint saves them, go_to() stops there.
+    old_engine = lf.JUNCTION_ENGINE
+    lf.JUNCTION_ENGINE = "v2"
+    try:
+        for name in ("stop_point_T", "stop_point_nth2"):
+            r = sim.run_course(name, seed=0, fps=15.0)
+            # Within 3 cm (the simulator table's p95 bound): at 15 fps one frame is about 2 cm of driving.
+            check(f"go_to end to end ({name}, 15 fps): stops within 3 cm of where it was registered",
+                  r["false"] == 0 and r["missed"] == 0 and r["errors"] and abs(r["errors"][0]) <= 3.0, (r["errors"], r["false"], r["missed"]))
+    finally:
+        lf.JUNCTION_ENGINE = old_engine
 
 
 def test_no_slowdown():
@@ -4784,6 +4784,189 @@ def test_end_timing():
           by_step.get(3) == [-0.5, 2.0] and any("4.0" in l and "20261123-110000" in l for l in lines), by_step)
 
 
+def test_fast_paths():
+    print("\n[faster detection parts give the same answers as before]")
+    rng = np.random.default_rng(7)
+
+    def old_on_red_sign(roi, box):      # The per-blob version this replaced.
+        x, y, w, h = box
+        pad = int(1.5 * max(w, h))
+        H, W = roi.shape[:2]
+        crop = roi[max(y - pad, 0):min(y + h + pad, H), max(x - pad, 0):min(x + w + pad, W)]
+        if crop.size == 0:
+            return False
+        hue, sat, val = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
+        red = ((hue < 10) | (hue > 170)) & (sat >= lf.SIGN_S_MIN) & (val >= lf.SIGN_V_MIN)
+        return red.mean() >= lf.SIGN_RED_SHARE
+
+    det = lf.LaneDetector()
+    same = mismatch = 0
+    for k in range(30):
+        roi = rng.integers(0, 80, (216, 640, 3), dtype=np.uint8)
+        for _ in range(rng.integers(0, 6)):     # Red patches of various sizes (some signs), and white blobs on them.
+            x, y, r = int(rng.integers(0, 640)), int(rng.integers(0, 216)), int(rng.integers(5, 60))
+            cv2.circle(roi, (x, y), r, (30, 30, int(rng.integers(120, 255))), -1)
+        det._sharp_cache = {}
+        for _ in range(40):
+            box = (int(rng.integers(-10, 650)), int(rng.integers(-10, 226)), int(rng.integers(1, 60)), int(rng.integers(1, 60)))
+            if old_on_red_sign(roi, box) == det.on_red_sign(roi, box):
+                same += 1
+            else:
+                mismatch += 1
+        det._sharp_cache = None
+    check("on_red_sign from one count per frame = the per-blob HSV crops (1200 boxes)", mismatch == 0, (same, mismatch))
+
+    ok = True
+    for k in range(20):
+        mask = ((rng.random((216, 640)) < 0.15) * 255).astype(np.uint8)
+        h = 216 // lf.SLICES
+        cols_all = mask.reshape(lf.SLICES, h, 640).sum(axis=1, dtype=np.int64).astype(np.float64)
+        for i in range(lf.SLICES):
+            y1 = 216 - (i + 1) * h
+            a = lf.LaneDetector.find_lines(mask[y1:y1 + h])
+            b = lf.LaneDetector.find_lines(mask[y1:y1 + h], None, cols_all[lf.SLICES - 1 - i])
+            ok &= a == b
+    check("find_lines with all bands' column sums made at once = one band at a time", ok)
+
+    # hits_near (lane_end, all rows at once) = asking row by row as lane_end did.
+    bad = 0
+    for k in range(20):
+        m = rng.random((216, 640)) < 0.05
+        cs = np.diff(cv2.integral(m.view(np.uint8)), axis=0)
+        rows = np.arange(215, -1, -1)
+        slope, base = rng.uniform(-2, 2), rng.uniform(-100, 740)
+        xs, tols = slope * rows + base, np.maximum(4.0, rng.uniform(0.05, 0.3) * rows)
+        one = lambda r, a, b: cs[r, min(max(b, 0), 640)] > cs[r, min(max(a, 0), 640)]
+        ref = [bool(0 <= x < 640 and one(r, int(x - t), int(x + t) + 1)) for r, x, t in zip(rows, xs, tols)]
+        bad += ref != lf.hits_near(cs, rows, xs, tols, 640).tolist()
+    check("lane_end's walk, all rows at once (hits_near) = row by row", bad == 0, bad)
+
+    det = lf.LaneDetector()
+    det.mask = ((rng.random((216, 640)) < 0.1) * 255).astype(np.uint8)
+    first = det.frame_row_sums(det.mask > 0)
+    ref = np.diff(cv2.integral((det.mask > 0).view(np.uint8)), axis=0)
+    again = det.frame_row_sums(det.mask > 0)
+    det.mask[5, 5] = 255 - det.mask[5, 5]       # The same frame's mask edited: made again.
+    edited = det.frame_row_sums(det.mask > 0)
+    check("row sums: made once per mask, the same as before, made again for an edited mask",
+          np.array_equal(first, ref) and again is first and not np.array_equal(edited, ref))
+
+
+def test_junction_v2():
+    print("\n[junction v2: odometry, tracking by distance, which junction an action ends on]")
+    import junction as J
+    from odometry import Odometer
+    o = Odometer()
+    for k in range(31):
+        o.update(k / 30, 0.5)
+    check("odometer: 0.5 for 1 s at 32 cm/s per unit = 16 cm", abs(o.s - 16.0) < 1e-6, o.s)
+    o2 = Odometer()
+    o2.update(0.0, 0.5)
+    o2.update(2.0, 0.5)
+    check("odometer: a long gap (a stop) counts at most 0.1 s", abs(o2.s - 1.6) < 1e-6, o2.s)
+    o3 = Odometer()
+    o3.update(0.0, 0.5)
+    o3.update(0.1, 0.5, measured=20.0)
+    check("odometer: a speed measured on a line pulls the estimate", abs(o3.s - 0.1 * (0.5 * 16 + 0.5 * 20)) < 1e-6, o3.s)
+
+    def drive(tracker, feats_at, s_from, s_to, step):
+        s = s_from
+        while s <= s_to + 1e-9:
+            tracker.update(feats_at(s), s)
+            s += step
+        return tracker
+
+    # Paint 60 cm ahead comes closer as the car drives: confirmed. A glare that stays 40 cm ahead whatever the car does: never.
+    for step in (1.0, 2.2):        # About 30 and 15 fps at 30 cm/s.
+        t = drive(J.JunctionTracker(), lambda s: [J.Feature("end_L", 60 - s), J.Feature("cross", 40.0)], 0, 30, step)
+        kinds = {x.kind for x in t.tracks if x.confirmed}
+        check(f"tracker ({step:g} cm a frame): paint that comes closer is confirmed, a still reflection is not", kinds == {"end_L"}, kinds)
+    t = J.JunctionTracker()
+    t.update([J.Feature("end_R", 30)], 0.0)
+    t.update([J.Feature("end_R", 29)], 1.0)
+    check("tracker: two sightings over 1 cm are not enough", not any(x.confirmed for x in t.tracks))
+    t = drive(J.JunctionTracker(), lambda s: [J.Feature("end_L", 50 - s)] if s < 20 else [], 0, 60, 1.0)
+    left = [x for x in t.tracks if x.kind == "end_L"]
+    check("tracker: a confirmed end out of view is carried on by the distance driven", left and abs(left[0].z - (50 - 60)) < 1.5,
+          left and left[0].z)
+
+    def scene(s):       # A T junction whose lane ends are 80 cm from the start, its line across 20 cm past them.
+        z = 80 - s
+        return [J.Feature("end_L", z), J.Feature("end_R", z), J.Feature("cross", z + 20, cont=(False, False))] if -10 < z < 60 else []
+    w = J.JunctionWatch()
+    fired = None
+    for k in range(80):
+        w.update(scene(k), float(k))
+        j = w.event(cm=10)
+        if j is not None and fired is None:
+            fired = (k, j.type, round(j.z_near))
+    check("watch: a T counts once it is within cm + 25 cm, typed T", fired is not None and fired[1] == "T" and fired[2] <= 35, fired)
+    w.use(w.fired)
+    check("watch: a used junction never counts again", w.event(cm=10) is None)
+    w2 = J.JunctionWatch()
+    for k in range(40):
+        w2.update([J.Feature("cross", 60 - k)], float(k))
+    check("watch: a line across alone (the far side of a curve) is not a junction", w2.event(cm=10) is None and w2.event() is None)
+    w3 = J.JunctionWatch()
+    for k in range(40):
+        w3.update([J.Feature("end_R", 50 - k)], float(k))
+    check("watch: a lane end alone (a line leaving the view in a curve) is not a junction", w3.event(cm=10) is None)
+    w4 = J.JunctionWatch()
+    for k in range(40):
+        w4.update([J.Feature("end_R", 50 - k, resume=True)], float(k))
+    j = w4.event(cm=10)
+    check("watch: an end whose line starts again past it is a side road", j is not None and j.type == "side_right", j and j.type)
+    w4.use(j)
+    for k in range(40, 45):      # The same side road lost and seen again as a new track: still used.
+        w4.update([], float(k))
+    w4.tracker.tracks = []
+    for k in range(45, 60):
+        w4.update([J.Feature("end_R", 50 - k, resume=True)], float(k))
+    check("watch: a used junction lost and seen again is still used", w4.event(cm=10) is None)
+    check("types: T, plus, L and side from the lines that end and go on",
+          [J.classify({"end_L", "end_R", "cross"}, (False, False)), J.classify({"end_L", "end_R", "cross"}, (True, True)),
+           J.classify({"end_R", "cross"}, (False, False)), J.classify({"end_L", "cross"}, (False, True)), J.classify({"end_R"}, None, {"end_R"})]
+          == ["T", "plus", "L_right", "side_left", "side_right"])
+
+
+def test_sim_arena():
+    print("\n[simulator junction arena: geometry, metrics, the same run twice]")
+    import math
+    import sim
+    for k, v in sim.PI_VISION.items():
+        setattr(lf, {"lane_width_px": "LANE_WIDTH_PX", "horizon_y": "HORIZON_Y", "camera_x": "CAMERA_X"}[k], v)
+    try:
+        cam = sim.Camera(lf.HORIZON_Y, lf.LANE_WIDTH_PX, lf.CAMERA_X)
+        arena = sim.Arena({200: "T"})
+        # Camera 60 cm before the lane end: the lane lines should end where floor_cm says 60 cm is.
+        cam_y = arena.lane_end(200) - 60
+        g = cv2.cvtColor(cam.render(arena, 0.0, cam_y - sim.CAM_AHEAD, math.pi / 2, 0), cv2.COLOR_BGR2GRAY)
+        expect_y = cam.horizon + cam.F * cam.height / 60
+        cx = int(cam.cx)
+        left_x = int(cx - lf.LANE_WIDTH_PX * (expect_y + 12 - lf.HORIZON_Y) / (342 - lf.HORIZON_Y) / 2)
+        col = g[:, max(left_x - 30, 0):left_x + 30].max(axis=1)
+        bright = np.flatnonzero(col > 120)
+        lowest_gap = [y for y in range(int(expect_y) - 25, int(expect_y) + 25) if col[y] < 90]
+        check("arena: the lane lines end about where floor_cm puts the lane end (60 cm)", len(bright) and len(lowest_gap) > 0, (expect_y, bright[:3]))
+        plus = sim.Arena({200: "plus"})
+        check("arena: a + junction's main road goes on past it, a T's does not", plus.length > 200 and arena.length == 200)
+        lf.JUNCTION_ENGINE = "v2"
+        r1 = sim.run_course("T_stop", seed=0, digest=True)
+        r2 = sim.run_course("T_stop", seed=0, digest=True)
+        nth = sim.run_course("side_pass_nth2", seed=0, fps=15.0)
+        curves = sim.run_course("no_junction_curves", seed=1)
+        check("v2 end to end: go(nth=2) passes the side road once and stops at the T (15 fps)",
+              nth["false"] == 0 and nth["missed"] == 0 and [t for t, _ in nth["types"]] == ["side_right", "T"], (nth["false"], nth["missed"], nth["errors"], nth["types"], [e["reason"][:50] for e in nth["ends"]]))
+        check("v2 end to end: curves with no junction end no junction action", curves["false"] == 0, curves["ends"][:1])
+        check("arena: T_stop stops near the lane end (within 3 cm of cm=10)", r1["errors"] and abs(r1["errors"][0]) < 3, r1["errors"])
+        check("arena: the same scenario and seed gives the same frames (digest)", r1["digest"] == r2["digest"])
+        check("arena: a junction ending with no junction expected counts as false",
+              r1["false"] == 0 and r1["missed"] == 0, (r1["false"], r1["missed"]))
+    finally:
+        lf.JUNCTION_ENGINE = "v1"
+        lf.load_vision()
+
+
 def test_course_docs():
     print("\n[VS Code course helper: docs.json describes every course.py action and option]")
     tools = Path(__file__).resolve().parents[1] / "tools" / "vscode-course" / "py"
@@ -4800,9 +4983,13 @@ def test_course_docs():
 
 
 def main():
+    # The course logic tests below drive CourseRunner with hand-made readings of the band test, so they check the v1
+    # junction engine. The v2 engine (junction.py) is checked by test_junction_v2 and, end to end on rendered camera
+    # frames, by test_sim_arena.
+    lf.JUNCTION_ENGINE = "v1"
     for t in (test_corrections, test_junction_lost, test_laneend, test_end_cm, test_gap_tip, test_end_ruler, test_align_steer, test_key_inbox, test_key_route, test_web_view, test_red_search, test_tools_read_web_keys, test_saved_with_run, test_fast_math, test_lane, test_gap, test_mat_mask, test_crosswalk, test_track_color,
               test_traffic_light, test_course_logic, test_calibration, test_motor, test_turn_align_stop, test_blind_and_bundles, test_lost_and_far, test_stripes_and_crossing,
-              test_driver_smoke, test_person_detect, test_person_near_decoys, test_person_look, test_person_photos, test_person_any, test_person_in_lane, test_next, test_speed_constant, test_person_stop, test_end_watch, test_set_speed, test_set_steer, test_reflections, test_glare_motion, test_landmarks, test_line_and_stop_points, test_stop_point_details, test_no_slowdown, test_random_courses, test_same_on_every_platform, test_go_dis, test_drive_log, test_safe_settings, test_start_checks, test_lane_track, test_lane_model_locked, test_junction_assist, test_lane_end_continues, test_lane_end_other_side, test_assist_fault, test_confirm_jump, test_calibrate_end, test_lane_pairs, test_web_dashboard, test_go_end_and_gap_hold, test_sharp_bend, test_junction_point, test_course_end_stops, test_junction_not_mat_edge, test_drive_fixes, test_start_button, test_end_timing, test_course_docs):
+              test_driver_smoke, test_person_detect, test_person_near_decoys, test_person_look, test_person_photos, test_person_any, test_person_in_lane, test_next, test_speed_constant, test_person_stop, test_end_watch, test_set_speed, test_set_steer, test_reflections, test_glare_motion, test_landmarks, test_line_and_stop_points, test_stop_point_details, test_no_slowdown, test_random_courses, test_same_on_every_platform, test_go_dis, test_drive_log, test_safe_settings, test_start_checks, test_lane_track, test_lane_model_locked, test_junction_assist, test_lane_end_continues, test_lane_end_other_side, test_assist_fault, test_confirm_jump, test_calibrate_end, test_lane_pairs, test_web_dashboard, test_go_end_and_gap_hold, test_sharp_bend, test_junction_point, test_course_end_stops, test_junction_not_mat_edge, test_drive_fixes, test_start_button, test_end_timing, test_fast_paths, test_junction_v2, test_sim_arena, test_course_docs):
         t()
     passed = sum(results)
     print(f"\n{passed}/{len(results)} passed")

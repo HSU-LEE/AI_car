@@ -22,6 +22,7 @@ its colors are compared (NEAR_COLOR), and only something far bigger than a figur
 Saved to person.json on the Pi. `aicar push` does not overwrite it.
 """
 import shutil
+import threading
 from pathlib import Path
 
 import cv2
@@ -462,6 +463,7 @@ class PersonDetector:
         """Rebuild the color table and the per-view colors from the views and the background."""
         if not self.views:
             self.table, self.sigs, self.band_sigs, self.upper_sigs, self.embeds, self.photo_sigs = None, [], [], [], None, None
+            self.outlines = []
             return
         pics = [(p, p.shape[0] / max(v.get("photo_feet", v["feet"]) - self.horizon, 1)) for v, p in zip(self.views, self.photos) if p is not None and p.size]
         self.photo_sigs = None
@@ -473,6 +475,8 @@ class PersonDetector:
             self.photo_wide = float(np.median([p.shape[1] / p.shape[0] for p, _ in pics]))
             self.photo_dark = float(np.median([v["below"] for v in self.views])) >= PHOTO_DARK
         hists = [np.array(v["hist"]) for v in self.views]
+        # Each view's outline as an array, made once here: a check compares every blob with every view, each frame it runs.
+        self.outlines = [np.array(v["outline"], dtype=bool) for v in self.views]
         seen = np.max(hists, axis=0)[:HUE_BINS] >= 0.02
         self.seen_colors = seen | np.roll(seen, 1) | np.roll(seen, -1)      # A neighboring hue is the same color under other light.
         self.tall = float(np.median([v["h"] * (1 + v["below"]) / max(v["feet"] - self.horizon, 1) for v in self.views]))    # Height of the figure per px its feet are below the horizon.
@@ -555,7 +559,7 @@ class PersonDetector:
         sig = smooth(normalized(np.bincount(pixels, minlength=N_BINS).astype(np.float64)))
         best = None
         for i, feet in fits:
-            view = np.array(self.views[i]["outline"], dtype=bool)
+            view = self.outlines[i]
             view_lab = self.views[i]["lab"]
             color = min(float(np.minimum(sig, self.sigs[i]).sum()), self._band_match(bands, self.band_sigs[i]))
             if abs(lab[0] - view_lab[0]) > LAB_L or np.hypot(lab[1] - view_lab[1], lab[2] - view_lab[2]) > LAB_AB:
@@ -597,7 +601,7 @@ class PersonDetector:
             color = float(np.minimum(sig, self.sigs[i]).sum())
             if cut:
                 color = max(color, float(np.minimum(sig, self.upper_sigs[i]).sum()))
-            view = np.array(self.views[i]["outline"], dtype=bool)
+            view = self.outlines[i]
             shape = max(self._overlap(view, o) for o in outlines)
             if corner or shape < NEAR_SHAPE:
                 color = 0.0
@@ -927,7 +931,11 @@ class PersonWatch:
     """
 
     def __init__(self, detector, frame_h, at=None, x_range=(0.0, 1.0), resume_delay=1.0, min_stop=0.0, max_wait=None, every=1,
-                 check_sec=CHECK_SEC, confirm=CONFIRM_HITS):
+                 check_sec=CHECK_SEC, confirm=CONFIRM_HITS, threaded=False, snapshot=None):
+        """threaded: look in a worker thread, so a slow look (the photo check, tens of ms) never holds up steering. Each answer
+        is used the frame it is ready, at most a frame or two late (about a cm). snapshot: makes the lane check (place) for
+        the frame being looked at, taken when it is handed over, since the drive loop goes on changing the lane meanwhile.
+        Not threaded (the default) looks in the same frame: replays, the simulator and the tests stay exact."""
         self.detector, self.frame_h = detector, frame_h
         self.at = at if at is not None else detector.stop_at(frame_h)   # Near line: feet height as a fraction of the frame.
         self.x_range = x_range
@@ -945,12 +953,52 @@ class PersonWatch:
         self.last_seen = None           # Time of the last sighting.
         self.hold_since = None
         self.gone_since = None          # While holding and not seeing it: when it was last seen. For the display.
+        self.threaded, self.snapshot = threaded, snapshot
+        self._job = self._answer = None
+        self._busy = False
+        if threaded:
+            self._cv = threading.Condition()
+            threading.Thread(target=self._work, daemon=True).start()
+
+    def _look(self, frame, place=None):
+        if place is not None:
+            self.detector.place = place
+        return self.detector(frame, self.x_range, self.at * self.frame_h if self.at is not None else None)
+
+    def _work(self):
+        while True:
+            with self._cv:
+                while self._job is None:
+                    self._cv.wait()
+                frame, place = self._job
+                self._job = None
+            try:
+                box = self._look(frame, place)
+            except Exception as e:      # A fault in the look must not end the worker: no answer counts as not seen.
+                print(f"\n[person] look failed: {type(e).__name__}: {e}")
+                box = None
+            with self._cv:
+                self._answer, self._busy = (box,), False
+
+    def _checked(self, frame):
+        """(looked, box) for this frame: looked now, or the worker's answer that came in since the last frame."""
+        if not self.threaded:
+            if self.tick % self.every:
+                return False, None
+            return True, self._look(frame)
+        with self._cv:
+            answer, self._answer = self._answer, None
+            if self.tick % self.every == 0 and not self._busy:
+                self._job, self._busy = (frame, self.snapshot() if self.snapshot else None), True
+                self._cv.notify()
+        return (True, answer[0]) if answer is not None else (False, None)
 
     def update(self, frame, now):
         """Look at this frame (every `every` frames) and return whether to stand still."""
         hit = False
-        if self.tick % self.every == 0:
-            self.box = self.detector(frame, self.x_range, self.at * self.frame_h if self.at is not None else None)
+        looked, box = self._checked(frame)
+        if looked:
+            self.box = box
             hit = bool(self.box)
             self.misses = 0 if hit else self.misses + 1
             self.seen = hit or (self.seen and self.misses < HITS)

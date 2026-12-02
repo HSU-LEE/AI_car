@@ -1,0 +1,91 @@
+T_stop            fps   30 seed 0  finished      stop err +0.5         false 0  missed 0  sat 0%  flips 0.0/s  4.9ms
+T_stop            fps   30 seed 1  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.2/s  5.5ms
+T_stop            fps   30 seed 2  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.0/s  4.7ms
+T_stop            fps   30 seed 3  finished      stop err +0.5         false 0  missed 0  sat 0%  flips 0.0/s  4.7ms
+T_stop            fps   15 seed 0  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.2/s  4.9ms
+T_stop            fps   15 seed 1  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.0/s  5.1ms
+T_stop            fps   15 seed 2  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.0/s  5.1ms
+T_stop            fps   15 seed 3  finished      stop err -0.5         false 0  missed 0  sat 0%  flips 0.0/s  5.2ms
+L_left_stop       fps   30 seed 0  finished      stop err +0.5         false 0  missed 0  sat 0%  flips 0.2/s  5.8ms
+L_left_stop       fps   30 seed 1  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.0/s  6.6ms
+L_left_stop       fps   30 seed 2  finished      stop err +2.5         false 0  missed 0  sat 0%  flips 0.0/s  5.2ms
+L_left_stop       fps   30 seed 3  finished      stop err +0.5         false 0  missed 0  sat 0%  flips 0.0/s  5.4ms
+L_left_stop       fps   15 seed 0  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.2/s  5.1ms
+L_left_stop       fps   15 seed 1  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.0/s  5.1ms
+L_left_stop       fps   15 seed 2  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.0/s  5.2ms
+L_left_stop       fps   15 seed 3  finished      stop err -0.5         false 0  missed 0  sat 0%  flips 0.0/s  5.2ms
+L_right_stop      fps   30 seed 0  finished      stop err +0.5         false 0  missed 0  sat 0%  flips 0.0/s  5.4ms
+L_right_stop      fps   30 seed 1  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.2/s  5.7ms
+L_right_stop      fps   30 seed 2  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.0/s  5.5ms
+L_right_stop      fps   30 seed 3  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.2/s  5.5ms
+L_right_stop      fps   15 seed 0  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.3/s  5.4ms
+L_right_stop      fps   15 seed 1  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.2/s  5.3ms
+L_right_stop      fps   15 seed 2  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.0/s  5.6ms
+L_right_stop      fps   15 seed 3  finished      stop err -0.5         false 0  missed 0  sat 0%  flips 0.2/s  5.3ms
+plus_stop         fps   30 seed 0  finished      stop err +0.5         false 0  missed 0  sat 0%  flips 0.0/s  6.1ms
+plus_stop         fps   30 seed 1  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.2/s  5.7ms
+plus_stop         fps   30 seed 2  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.0/s  5.2ms
+plus_stop         fps   30 seed 3  finished      stop err +0.5         false 0  missed 0  sat 0%  flips 0.0/s  5.1ms
+plus_stop         fps   15 seed 0  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.2/s  5.3ms
+plus_stop         fps   15 seed 1  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.0/s  5.6ms
+plus_stop         fps   15 seed 2  finished      stop err +1.5         false 0  missed 0  sat 0%  flips 0.0/s  5.6ms
+plus_stop         fps   15 seed 3  finished      stop err -0.5         false 0  missed 0  sat 0%  flips 0.0/s  5.3ms
+dashed_T          fps   30 seed 0  finished      stop err +0.2         false 0  missed 0  sat 0%  flips 0.3/s  4.7ms
+dashed_T          fps   30 seed 1  finished      stop err +2.2         false 0  missed 0  sat 0%  flips 0.1/s  4.7ms
+dashed_T          fps   30 seed 2  finished      stop err +2.2         false 0  missed 0  sat 0%  flips 0.0/s  4.7ms
+dashed_T          fps   30 seed 3  finished      stop err +1.2         false 0  missed 0  sat 0%  flips 0.4/s  4.7ms
+dashed_T          fps   15 seed 0  finished      stop err -0.8         false 0  missed 0  sat 0%  flips 0.6/s  4.7ms
+dashed_T          fps   15 seed 1  finished      stop err -0.8         false 0  missed 0  sat 0%  flips 0.1/s  4.5ms
+dashed_T          fps   15 seed 2  finished      stop err +1.2         false 0  missed 0  sat 0%  flips 0.0/s  4.7ms
+dashed_T          fps   15 seed 3  finished      stop err +1.2         false 0  missed 0  sat 0%  flips 0.4/s  4.6ms
+side_pass_nth2    fps   30 seed 0  finished      stop err +0.9         false 0  missed 0  sat 0%  flips 0.1/s  5.0ms
+side_pass_nth2    fps   30 seed 1  finished      stop err +1.9         false 0  missed 0  sat 0%  flips 0.2/s  5.0ms
+side_pass_nth2    fps   30 seed 2  finished      stop err +1.9         false 0  missed 0  sat 0%  flips 0.1/s  4.9ms
+side_pass_nth2    fps   30 seed 3  finished      stop err +0.9         false 0  missed 0  sat 0%  flips 0.2/s  4.9ms
+side_pass_nth2    fps   15 seed 0  finished      stop err -0.1         false 0  missed 0  sat 0%  flips 0.3/s  5.0ms
+side_pass_nth2    fps   15 seed 1  finished      stop err -0.1         false 0  missed 0  sat 0%  flips 0.2/s  4.8ms
+side_pass_nth2    fps   15 seed 2  finished      stop err -0.1         false 0  missed 0  sat 0%  flips 0.1/s  4.8ms
+side_pass_nth2    fps   15 seed 3  finished      stop err -0.1         false 0  missed 0  sat 0%  flips 0.2/s  4.8ms
+cross_then_go     fps   30 seed 0  finished      stop err +1.1 +0.8    false 0  missed 0  sat 0%  flips 0.2/s  4.8ms
+cross_then_go     fps   30 seed 1  finished      stop err +2.2 +1.8    false 0  missed 0  sat 0%  flips 0.0/s  4.8ms
+cross_then_go     fps   30 seed 2  finished      stop err +2.1 +1.8    false 0  missed 0  sat 0%  flips 0.0/s  4.8ms
+cross_then_go     fps   30 seed 3  finished      stop err +1.1 +1.8    false 0  missed 0  sat 0%  flips 0.0/s  5.0ms
+cross_then_go     fps   15 seed 0  finished      stop err +0.1 -0.2    false 0  missed 0  sat 0%  flips 0.1/s  4.9ms
+cross_then_go     fps   15 seed 1  finished      stop err +2.2 +1.8    false 0  missed 0  sat 0%  flips 0.0/s  5.0ms
+cross_then_go     fps   15 seed 2  finished      stop err +2.1 +1.8    false 0  missed 0  sat 0%  flips 0.0/s  4.9ms
+cross_then_go     fps   15 seed 3  finished      stop err +0.1 +1.8    false 0  missed 0  sat 0%  flips 0.0/s  5.0ms
+go_go             fps   30 seed 0  finished      stop err +1.1 +0.8    false 0  missed 0  sat 0%  flips 0.2/s  5.0ms
+go_go             fps   30 seed 1  finished      stop err +2.2 +1.8    false 0  missed 0  sat 0%  flips 0.0/s  4.9ms
+go_go             fps   30 seed 2  finished      stop err +2.1 +1.8    false 0  missed 0  sat 0%  flips 0.0/s  4.9ms
+go_go             fps   30 seed 3  finished      stop err +1.1 +1.8    false 0  missed 0  sat 0%  flips 0.0/s  4.8ms
+go_go             fps   15 seed 0  finished      stop err +0.1 -0.2    false 0  missed 0  sat 0%  flips 0.1/s  5.1ms
+go_go             fps   15 seed 1  finished      stop err +2.2 +1.8    false 0  missed 0  sat 0%  flips 0.0/s  4.7ms
+go_go             fps   15 seed 2  finished      stop err +2.1 +1.8    false 0  missed 0  sat 0%  flips 0.0/s  4.8ms
+go_go             fps   15 seed 3  finished      stop err +0.1 +1.8    false 0  missed 0  sat 0%  flips 0.0/s  5.1ms
+far_stop_25       fps   30 seed 0  finished      stop err +0.4         false 0  missed 0  sat 0%  flips 0.0/s  5.5ms
+far_stop_25       fps   30 seed 1  finished      stop err +2.4         false 0  missed 0  sat 0%  flips 0.0/s  5.5ms
+far_stop_25       fps   30 seed 2  finished      stop err +1.4         false 0  missed 0  sat 0%  flips 0.0/s  5.7ms
+far_stop_25       fps   30 seed 3  finished      stop err +2.4         false 0  missed 0  sat 0%  flips 0.0/s  5.4ms
+far_stop_25       fps   15 seed 0  finished      stop err +0.4         false 0  missed 0  sat 0%  flips 0.2/s  5.5ms
+far_stop_25       fps   15 seed 1  finished      stop err +0.4         false 0  missed 0  sat 0%  flips 0.0/s  5.3ms
+far_stop_25       fps   15 seed 2  finished      stop err +0.4         false 0  missed 0  sat 0%  flips 0.0/s  5.3ms
+far_stop_25       fps   15 seed 3  finished      stop err +2.4         false 0  missed 0  sat 0%  flips 0.0/s  5.5ms
+no_junction_glare fps   30 seed 0  finished      stop err -            false 0  missed 0  sat 0%  flips 0.1/s  5.1ms
+no_junction_glare fps   30 seed 1  finished      stop err -            false 0  missed 0  sat 0%  flips 0.2/s  5.3ms
+no_junction_glare fps   30 seed 2  finished      stop err -            false 0  missed 0  sat 0%  flips 0.1/s  5.3ms
+no_junction_glare fps   30 seed 3  finished      stop err -            false 0  missed 0  sat 0%  flips 0.2/s  5.1ms
+no_junction_glare fps   15 seed 0  finished      stop err -            false 0  missed 0  sat 0%  flips 0.3/s  4.9ms
+no_junction_glare fps   15 seed 1  finished      stop err -            false 0  missed 0  sat 0%  flips 0.2/s  5.1ms
+no_junction_glare fps   15 seed 2  finished      stop err -            false 0  missed 0  sat 0%  flips 0.1/s  5.1ms
+no_junction_glare fps   15 seed 3  finished      stop err -            false 0  missed 0  sat 0%  flips 0.2/s  4.9ms
+no_junction_curves fps   30 seed 0  finished      stop err -            false 0  missed 0  sat 0%  flips 0.1/s  4.8ms
+no_junction_curves fps   30 seed 1  finished      stop err -            false 0  missed 0  sat 0%  flips 0.2/s  4.9ms
+no_junction_curves fps   30 seed 2  finished      stop err -            false 0  missed 0  sat 0%  flips 0.1/s  4.8ms
+no_junction_curves fps   30 seed 3  finished      stop err -            false 0  missed 0  sat 0%  flips 0.2/s  4.9ms
+no_junction_curves fps   15 seed 0  finished      stop err -            false 0  missed 0  sat 0%  flips 0.3/s  4.8ms
+no_junction_curves fps   15 seed 1  finished      stop err -            false 0  missed 0  sat 0%  flips 0.2/s  4.9ms
+no_junction_curves fps   15 seed 2  finished      stop err -            false 0  missed 0  sat 0%  flips 0.1/s  5.0ms
+no_junction_curves fps   15 seed 3  finished      stop err -            false 0  missed 0  sat 0%  flips 0.2/s  4.9ms
+junction type right 96/96: 
+
+== 88 runs: false 0  missed 0  left the lane 0  stop |err| mean 1.25cm  p95 2.23cm  worst 2.49cm

@@ -1,0 +1,447 @@
+"""Junctions from the shape of the lines, in floor cm, tracked over the distance the car drives (JUNCTION_ENGINE "v2").
+
+1. features(): each frame, what the line mask shows, as distances from the car front:
+   - "cross": a line across the lane, found row by row between the two lane lines (not in 36 px bands, so a tape on a
+     band boundary is not lost), as thick as tape there, with whether the lane lines go on past it on each side.
+     It is read from the gray picture, not the line mask: a far tape is two or three faint rows that the mask's threshold
+     (set by the bright near lines) drops. A row brighter than the rows just above and below it, across most of the lane,
+     is the tape; a curve's line crosses the lane slantwise and lights only a few columns of any row.
+   - "end_L" / "end_R": where the left / right lane line ends (LaneDetector.lane_end, both sides), and whether the same
+     line starts again a road's width past it (a side road crosses it there).
+2. JunctionTracker: each feature is followed by kind. Its distance is predicted by the distance driven (odometry) and has
+   to agree with each new reading. Paint on the floor comes closer exactly as fast as the car drives; a reflection or the
+   far side of a curve does not. A track is confirmed after 3 sightings over at least 3 cm of driving, so the result is the
+   same at 15 and at 30 fps. Out of view it is carried on by the distance driven.
+3. Tracks within a few cm of one junction are grouped. The junction's near distance is its nearer lane end (or the line
+   across minus the crossing road's width), and its type comes from which lines end and which go on:
+   T, plus, L_left, L_right, side_left, side_right.
+   A junction needs a lane end AND either a line across or a line that starts again past the end. A line across alone is
+   the far side of a curve; a lone end is a line leaving the view in a curve.
+4. JunctionWatch: for until="junction", the nearest junction not used yet. One that an earlier action ended on, or that
+   nth= passed, is used: it can never end a later action again, even if it is lost and seen again (go(); go()).
+"""
+import cv2
+import numpy as np
+
+RIDGE_MIN = 10          # Gray levels a line-across row must be above the rows on both sides of it (mean across the lane),
+RIDGE_COVER = 0.6       # with this share of the lane's columns above the halfway level.
+RIDGE_GAP = 3           # Rows away from it, on each side, that it is compared with (past the tape's blur).
+CROSS_MARGIN = 0.12     # The lane lines' own width, left out on each side (share of the lane width).
+TAPE_CM = 1.3           # Tape width: a line across must be about this thick on the floor.
+THICK_MIN, THICK_MAX = 0.35, 2.5    # Allowed thickness, times what TAPE_CM gives at that height (plus a few rows for blur).
+CONT_ROWS = 14          # Rows above a line across looked at for the lane lines going on past it.
+CONT_SHARE = 0.5        # Share of those rows with paint where the line would be: it goes on.
+MATCH_CM, MATCH_SHARE = 3.0, 0.15   # A reading belongs to a track within max(MATCH_CM, MATCH_SHARE * distance).
+AGREE_CM = 1.5          # Since its first sighting a track must have come closer by the distance driven, within AGREE_CM
+AGREE_SHARE = 0.08      # + AGREE_SHARE of that distance (perspective and odometry errors). A still reflection does not.
+CONFIRM_HITS = 3        # Sightings before a track counts,
+CONFIRM_CM = 3.0        # over at least this much driving,
+LOSE_CM = 4.0           # and a track not seen for this much driving while it should be in view is dropped (not confirmed yet).
+GONE_CM = -40.0         # A track this far behind the car front is forgotten.
+GROUP_CM = 8.0          # Tracks whose near distances are this close are one junction.
+ROAD_CM = 20.0          # The crossing road's width: a line across is its far edge, this far past the near one.
+EVENT_NEAR_CM = 17.0    # Without cm= and at=: a junction counts when its near edge is this close (the line across at
+                        # JUNCTION_Y, where the band test counted it).
+EVENT_LEAD_CM = 25.0    # With cm=: it counts this much before the target, so the ruler measures the last part.
+BEHIND_CM = -15.0
+RESUME_FROM, RESUME_TO = 2.0, 12.0  # A line starts again this far (cm) past the side road (ROAD_CM past the end),
+RESUME_SHARE = 0.4      # on at least this share of those rows, near where the line would run on.       # A junction whose near edge is past the car front by more than this is behind it.
+
+
+class Feature:
+    __slots__ = ("kind", "z", "x", "cont", "resume", "deg")
+
+    def __init__(self, kind, z, x=0.0, cont=(False, False), resume=False, deg=None):
+        self.kind, self.z, self.x, self.cont, self.resume, self.deg = kind, z, x, cont, resume, deg
+
+
+def lane_spans(det, ys):
+    """Left and right lane x at every height in ys, as LaneDetector.lane_span gives them (between bands: interpolated;
+    beyond: straight on from the nearest two). None when no lane line was found."""
+    lefts, rights, yb = [], [], []
+    for i in range(len(det.left)):
+        left, right = det.left[i], det.right[i]
+        if left is None and right is None:
+            continue
+        yb.append(det.band_y[i])
+        lefts.append(left if left is not None else right - det.lane_width(i))
+        rights.append(right if right is not None else left + det.lane_width(i))
+    if not yb:
+        return None
+    order = np.argsort(yb)
+    yb = np.array(yb, float)[order]
+    out = []
+    for xs in (np.array(lefts, float)[order], np.array(rights, float)[order]):
+        if len(yb) == 1:
+            out.append(np.full(len(ys), xs[0]))
+            continue
+        v = np.interp(ys, yb, xs)
+        lo, hi = ys < yb[0], ys > yb[-1]
+        v[lo] = xs[0] + (xs[1] - xs[0]) * (ys[lo] - yb[0]) / (yb[1] - yb[0])
+        v[hi] = xs[-2] + (xs[-1] - xs[-2]) * (ys[hi] - yb[-2]) / (yb[-1] - yb[-2])
+        out.append(v)
+    return out
+
+
+def features(det, lf):
+    """This frame's junction features (see the module notes). lf: the lane_follow module (geometry and settings)."""
+    out = []
+    if det.mask is None:
+        return out
+    mask = det.mask > 0
+    top = int(lf.FRAME_H * lf.ROI_TOP)
+    rows_n, cols_n = mask.shape
+    ys = top + np.arange(rows_n, dtype=float)
+    spans = lane_spans(det, ys)
+    model = spans is None
+    if model:       # No lane line found (close before a junction only its stubs show): the lane as the camera model has it,
+        cx = lf.FRAME_W * lf.CAMERA_X       # centred, for the line across. Lane ends need the lines themselves.
+        w = lf.LANE_WIDTH_PX * (ys - lf.HORIZON_Y) / max(342 - lf.HORIZON_Y, 1.0)
+        spans = [cx - w / 2, cx + w / 2]
+    if spans is not None:
+        xl, xr = spans
+        width = xr - xl
+        a = np.clip(np.round(xl + CROSS_MARGIN * width), 0, cols_n).astype(int)
+        b = np.clip(np.round(xr - CROSS_MARGIN * width), 0, cols_n).astype(int)
+        cs = det.frame_row_sums(mask)
+        rows = ridge_rows(det, a, b, ys, lf)
+        if len(rows):
+            groups = np.split(rows, np.flatnonzero(np.diff(rows) > 2) + 1)
+            for g in groups:
+                r0, r1 = int(g[0]), int(g[-1])
+                y = top + r1
+                z_cam = lf.floor_cm(y)
+                expect = TAPE_CM * (y - lf.HORIZON_Y) / max(z_cam, 1e-6)
+                thick = r1 - r0 + 1
+                if not THICK_MIN * expect <= thick <= THICK_MAX * expect + 3:
+                    continue        # Too thin (noise) or too thick (a stripe, a sign, a reflection) for tape here.
+                cont = []
+                for x_line in (xl, xr):
+                    above = range(max(r0 - CONT_ROWS, 0), max(r0 - 2, 0))
+                    if not len(above):
+                        cont.append(False)
+                        continue
+                    hits = 0
+                    for rr in above:
+                        xc = int(round(x_line[rr]))
+                        lo, hi = max(xc - 6, 0), min(xc + 7, cols_n)
+                        hits += hi > lo and cs[rr, hi] > cs[rr, lo]
+                    cont.append(hits >= CONT_SHARE * len(above))
+                out.append(Feature("cross", z_cam + lf.LANEEND_OFFSET_CM, float((xl[r1] + xr[r1]) / 2), tuple(cont)))
+    det.lane_end()
+    crosses = [f.z for f in out if f.kind == "cross"]
+    for y, side in getattr(det, "ends_all", []):
+        resume = False
+        z = lf.floor_cm(y) + lf.LANEEND_OFFSET_CM
+        # Whether the line starts again past it only matters when no line across stands a road's width past this end
+        # (that already makes it a junction), so it is not looked for then.
+        if not model and not any(abs(c - z - ROAD_CM) <= GROUP_CM for c in crosses):
+            line = spans[0] if side == "left" else spans[1]
+            resume = starts_again(det, lf, mask, line, y, top)
+        out.append(Feature("end_L" if side == "left" else "end_R", z, resume=resume))
+    return out
+
+
+def ridge_rows(det, a, b, ys, lf):
+    """Rows of the lane (ROI rows) brighter than the rows around them across most of the lane: a line across."""
+    roi = getattr(det, "roi", None)
+    if roi is None:
+        return np.array([], int)
+    gray = det._roi_gray(roi)
+    rows_n = gray.shape[0]
+    # Mean of each row between its lane lines, from the integral picture (one fast pass in C): a row's sum between columns
+    # a and b is four corners of it.
+    ii = cv2.integral(gray)
+    r = np.arange(rows_n)
+    inside = np.maximum(b - a, 1)
+    mean = (ii[r + 1, b] - ii[r, b] - ii[r + 1, a] + ii[r, a]).astype(np.float64) / inside
+    g = RIDGE_GAP
+    # Mean of the 3 rows starting at each row: the rows above a candidate (i-g-2..i-g) and below it (i+g..i+g+2).
+    m3 = np.convolve(mean, np.ones(3) / 3, mode="valid")
+    i = np.arange(g + 2, rows_n - g - 2)
+    side = np.maximum(m3[i - g - 2], m3[i + g])
+    ok = (mean[i] - side >= RIDGE_MIN) & (b[i] - a[i] >= 8) & (ys[i] > lf.HORIZON_Y + 2)
+    out = []
+    for k in np.flatnonzero(ok):       # Only rows brighter than their sides: is the brightness across most of the lane?
+        r = int(i[k])
+        seg = gray[r, a[r]:b[r]]
+        if (seg > side[k] + (mean[r] - side[k]) / 2).mean() >= RIDGE_COVER:
+            out.append(r)
+    return np.array(out, int)
+
+
+def starts_again(det, lf, mask, line, y_end, top):
+    """Whether the lane line that ends at y_end shows again a road's width farther on, where it would run (side road)."""
+    z_end = lf.floor_cm(y_end)
+    k = z_end * (y_end - lf.HORIZON_Y)       # floor_cm(y) = k / (y - HORIZON_Y)
+    rows = []
+    for z in np.arange(z_end + ROAD_CM + RESUME_FROM, z_end + ROAD_CM + RESUME_TO, 1.0):
+        y = lf.HORIZON_Y + k / z
+        r = int(round(y)) - top
+        if 0 <= r < mask.shape[0]:
+            rows.append(r)
+    if len(rows) < 3:
+        return False
+    cs = det.frame_row_sums(mask)
+    cols_n = mask.shape[1]
+    hits = 0
+    for r in rows:
+        x = int(round(line[r]))
+        lo, hi = max(x - 6, 0), min(x + 7, cols_n)
+        hits += hi > lo and cs[r, hi] > cs[r, lo]
+    return hits >= RESUME_SHARE * len(rows)
+
+
+class Track:
+    __slots__ = ("id", "kind", "z", "z0", "cont", "resume", "deg", "hits", "agree", "first_s", "seen_s", "confirmed")
+
+    def __init__(self, tid, f, s):
+        self.id, self.kind, self.z, self.z0, self.cont, self.resume, self.deg = tid, f.kind, f.z, f.z, f.cont, f.resume, f.deg
+        self.hits, self.agree, self.first_s, self.seen_s, self.confirmed = 1, 0, s, s, False
+
+    @property
+    def near(self):
+        """The junction's near edge this track points to: a lane end is it; a line across is the far edge of the road."""
+        return self.z - ROAD_CM if self.kind == "cross" else self.z
+
+
+class Junction:
+    def __init__(self, tracks):
+        self.tracks = tracks
+        self.ids = {t.id for t in tracks}
+        self.id = min(self.ids)
+        ends = [t for t in tracks if t.kind != "cross"]
+        cross = [t for t in tracks if t.kind == "cross"]
+        self.z_near = min(t.z for t in ends) if ends else min(t.near for t in cross)
+        self.z_cross = min(t.z for t in cross) if cross else None
+        self.resumes = {t.kind for t in ends if t.resume}
+        self.type = classify({t.kind for t in tracks}, cross[0].cont if cross else None, self.resumes)
+        # A lane end, with a line across or a line that starts again past it. Either alone is a curve, not a junction.
+        self.real = bool(ends) and (bool(cross) or bool(self.resumes))
+
+
+def classify(kinds, cont, resumes=()):
+    """Junction type from which lane lines end (end_L, end_R), whether they go on past the line across (cont), and which
+    ended lines start again past a side road (resumes)."""
+    left_end, right_end = "end_L" in kinds, "end_R" in kinds
+    go_l, go_r = cont if cont is not None else (False, False)
+    if left_end and right_end:
+        return "plus" if (go_l or go_r or resumes) else "T"
+    if right_end:
+        return "side_right" if (go_l or "end_R" in resumes or "cross" not in kinds) else "L_right"
+    if left_end:
+        return "side_left" if (go_r or "end_L" in resumes or "cross" not in kinds) else "L_left"
+    if "cross" in kinds:
+        return "dead_end"
+    return "unknown"
+
+
+class JunctionTracker:
+    def __init__(self, near_view=4.0, far_view=60.0):
+        self.tracks, self.next_id, self.s = [], 1, None
+        self.near_view, self.far_view = near_view, far_view     # Distances (from the car front) the camera can read.
+
+    def update(self, feats, s):
+        ds = 0.0 if self.s is None else s - self.s
+        self.s = s
+        for t in self.tracks:
+            t.z -= ds
+        free = list(self.tracks)
+        for f in sorted(feats, key=lambda f: f.z):
+            best = None
+            for t in free:
+                if t.kind != f.kind:
+                    continue
+                d = abs(t.z - f.z)
+                if d <= max(MATCH_CM, MATCH_SHARE * abs(f.z)) and (best is None or d < best[0]):
+                    best = (d, t)
+            if best is None:
+                self.tracks.append(Track(self.next_id, f, s))
+                self.next_id += 1
+                continue
+            d, t = best
+            free.remove(t)
+            driven = s - t.first_s
+            if driven >= 1.0 and s - t.seen_s > 0.3:     # Has it come closer by as much as the car drove since it was first seen?
+                t.agree += 1 if abs((t.z0 - f.z) - driven) <= AGREE_CM + AGREE_SHARE * driven else -1
+            t.z, t.cont, t.hits, t.seen_s = f.z, f.cont, t.hits + 1, s
+            if f.deg is not None:
+                t.deg = f.deg
+            t.resume = t.resume or f.resume
+            if (not t.confirmed and t.hits >= CONFIRM_HITS and s - t.first_s >= CONFIRM_CM and t.agree >= 1):
+                t.confirmed = True
+        keep = []
+        for t in self.tracks:
+            in_view = self.near_view <= t.z <= self.far_view
+            lost = t in free and in_view and s - t.seen_s > LOSE_CM
+            if t.z < GONE_CM or (lost and not t.confirmed) or t.agree < -2:
+                continue
+            keep.append(t)
+        self.tracks = keep
+
+    def junctions(self):
+        """Confirmed tracks grouped into junctions, nearest first (corners are stop-point shapes, not junction parts)."""
+        tracks = sorted((t for t in self.tracks if t.confirmed and not t.kind.startswith("corner")), key=lambda t: t.near)
+        groups = []
+        for t in tracks:
+            if groups and t.near - groups[-1][-1].near <= GROUP_CM:
+                groups[-1].append(t)
+            else:
+                groups.append([t])
+        return [Junction(g) for g in groups]
+
+
+class JunctionWatch:
+    """until="junction" with the tracker: which junction an action ends on, and which ones are used up."""
+
+    def __init__(self):
+        self.tracker = JunctionTracker()
+        self.used_ids = set()
+        self.ghosts = []        # Near distances of used junctions, carried on by odometry: one lost and seen again is still used.
+        self.s = None
+        self.fired = None       # The junction this action counted (for nth= and the end of the action).
+        self.log = []           # (type, near cm, distance driven) of every junction counted: drive log and simulator.
+        self.last_used = None   # The junction an action last ended on (its type for the drive log, its far side for cross()).
+
+    def update(self, feats, s):
+        ds = 0.0 if self.s is None else s - self.s
+        self.s = s
+        self.ghosts = [z - ds for z in self.ghosts if z - ds > GONE_CM]
+        self.tracker.update(feats, s)
+
+    def used(self, j):
+        return bool(j.ids & self.used_ids) or any(abs(j.z_near - z) <= GROUP_CM for z in self.ghosts)
+
+    def candidate(self):
+        for j in self.tracker.junctions():
+            if j.real and j.z_near >= BEHIND_CM and not self.used(j):
+                return j
+        return None
+
+    def event(self, cm=None, at_z=None):
+        """The junction the action should count now, or None. cm: the action's cm= (the ruler then takes over);
+        at_z: the at= height as a distance (the line across must reach it)."""
+        j = self.candidate()
+        if j is None:
+            return None
+        if at_z is not None:
+            near = j.z_cross if j.z_cross is not None else j.z_near + ROAD_CM
+            ok = near <= at_z
+        elif cm is not None:
+            ok = j.z_near <= cm + EVENT_LEAD_CM
+        else:
+            ok = j.z_near <= EVENT_NEAR_CM
+        if ok:
+            if self.fired is None or self.fired.id != j.id:
+                self.log.append((j.type, round(j.z_near, 1), round(self.s or 0.0, 1)))
+            self.fired = j
+            return j
+        return None
+
+    def near_now(self, j=None):
+        """A junction's near edge now (cm from the car front; the counted one by default): from its tracks, carried on by
+        the distance driven when they are out of view. None if there is none or its lane end was never seen."""
+        j = self.fired if j is None else j
+        if j is None:
+            return None
+        ends = [t for t in self.tracker.tracks if t.id in j.ids and t.kind != "cross"]
+        return min(t.z for t in ends) if ends else None
+
+    def use(self, j):
+        if j is None:
+            return
+        self.used_ids |= j.ids
+        near = self.near_now(j)
+        self.ghosts.append(near if near is not None else j.z_near)
+        self.last_used = j
+
+    def far_side(self, j=None):
+        """How far (cm) the car still has to drive for its front to be past the far side of a junction (the last used one
+        by default): its near edge, plus the crossing road. None when unknown."""
+        j = self.last_used if j is None else j
+        near = self.near_now(j)
+        return None if near is None else near + ROAD_CM
+
+
+# --- Stop points by line shape (go_to) ---
+CORNER_DEG = 25.0       # A corner matches a registered one within this many degrees.
+CONTEXT_CM = 4.0        # A registered neighbour shape is there if one of its kind sits within this of where it should.
+
+
+def stop_features(det, lf, feats=None):
+    """The shapes a stop point can be: the junction features, and the sharp corner of a lane line (sharp_bend)."""
+    out = list(features(det, lf) if feats is None else feats)
+    bend = getattr(det, "bend", None)
+    if bend is not None:
+        y, side, deg = bend[0], bend[1], bend[2]
+        out.append(Feature("corner_L" if side == "left" else "corner_R", lf.floor_cm(y) + lf.LANEEND_OFFSET_CM, deg=deg))
+    return out
+
+
+def listing(feats):
+    """(kind, z, deg) of each shape in view, nearest first, merging near-duplicates of one kind (registration list)."""
+    out = []
+    for f in sorted(feats, key=lambda f: f.z):
+        if any(k == f.kind and abs(z - f.z) < 2.0 for k, z, _ in out):
+            continue
+        out.append((f.kind, float(f.z), f.deg))
+    return out
+
+
+class StopWatch:
+    """go_to("A"): the registered shape, found among the tracked ones, and how far the car still has to go to stop by it."""
+
+    def __init__(self, model):
+        self.model = model
+        self.tracker = JunctionTracker(near_view=2.0, far_view=70.0)
+        self.locks = {}         # name -> track id followed for it in this action
+        self.used = set()       # Track ids a stop already happened at, or passed with nth=.
+
+    def update(self, feats, s):
+        self.tracker.update(feats, s)
+
+    def begin(self):
+        self.locks = {}
+
+    def _fits(self, t, p):
+        if t.kind != p["kind"] or t.id in self.used or not t.confirmed:
+            return False
+        return not (t.kind.startswith("corner") and p.get("deg") is not None and t.deg is not None
+                    and abs(t.deg - p["deg"]) > CORNER_DEG)
+
+    def _score(self, t, p):
+        """How many of the shapes registered with it are where they should be around this one."""
+        n = 0
+        for c in p.get("context", []):
+            want = t.z + c["dz"]
+            if any(o.kind == c["kind"] and abs(o.z - want) <= CONTEXT_CM for o in self.tracker.tracks if o is not t):
+                n += 1
+        return n
+
+    def find(self, name):
+        """The track followed for stop point `name`, or None. A locked one is kept while it lasts."""
+        p = self.model.points.get(name)
+        if p is None:
+            return None
+        lock = self.locks.get(name)
+        for t in self.tracker.tracks:
+            if t.id == lock and self._fits(t, p):
+                return t
+        cands = [t for t in self.tracker.tracks if self._fits(t, p) and t.z > -10]
+        if not cands:
+            return None
+        best = max(cands, key=lambda t: (self._score(t, p), -abs(t.z - p["z"])))
+        self.locks[name] = best.id
+        return best
+
+    def left(self, name, offset=0.0):
+        """(cm still to go before the stop, the track), or (None, None) when the point is not in sight."""
+        t = self.find(name)
+        if t is None:
+            return None, None
+        return t.z - (self.model.points[name]["z"] - offset), t
+
+    def use(self, name):
+        t = self.locks.pop(name, None)
+        if t is not None:
+            self.used.add(t)
