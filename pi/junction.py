@@ -41,7 +41,9 @@ CONFIRM_HITS = 3        # Sightings before a track counts,
 CONFIRM_CM = 3.0        # over at least this much driving,
 LOSE_CM = 4.0           # and a track not seen for this much driving while it should be in view is dropped (not confirmed yet).
 GONE_CM = -40.0         # A track this far behind the car front is forgotten.
-GROUP_CM = 8.0          # Tracks whose near distances are this close are one junction.
+GROUP_CM = 8.0          # Lane ends this close to each other are one junction.
+CROSS_GAP = (2.0, 45.0) # A line across this far (cm) past a junction's lane ends is its far side: the crossing road is not
+                        # the same width everywhere (10 to 30 cm measured on the track), so any width in this range counts.
 ROAD_CM = 20.0          # The crossing road's width: a line across is its far edge, this far past the near one.
 EVENT_NEAR_CM = 17.0    # Without cm= and at=: a junction counts when its near edge is this close (the line across at
                         # JUNCTION_Y, where the band test counted it).
@@ -131,6 +133,12 @@ def features(det, lf):
                         hits += hi > lo and cs[rr, hi] > cs[rr, lo]
                     cont.append(hits >= CONT_SHARE * len(above))
                 out.append(Feature("cross", z_cam + lf.LANEEND_OFFSET_CM, float((xl[r1] + xr[r1]) / 2), tuple(cont)))
+    hrun = getattr(det, "hrun", None)
+    if not any(f.kind == "cross" for f in out) and hrun is not None:
+        # The band test's line across the lane (36-px bands, so coarse), when the row test found none: the line across
+        # still makes the junction, and its lane end gives where it is.
+        y = top + hrun[2]
+        out.append(Feature("cross", lf.floor_cm(y) + lf.LANEEND_OFFSET_CM, float((hrun[0] + hrun[1]) / 2)))
     det.lane_end()
     crosses = [f.z for f in out if f.kind == "cross"]
     for y, side in getattr(det, "ends_all", []):
@@ -138,7 +146,7 @@ def features(det, lf):
         z = lf.floor_cm(y) + lf.LANEEND_OFFSET_CM
         # Whether the line starts again past it only matters when no line across stands a road's width past this end
         # (that already makes it a junction), so it is not looked for then.
-        if not model and not any(abs(c - z - ROAD_CM) <= GROUP_CM for c in crosses):
+        if not model and not any(CROSS_GAP[0] <= c - z <= CROSS_GAP[1] for c in crosses):
             line = spans[0] if side == "left" else spans[1]
             resume = starts_again(det, lf, mask, line, y, top)
         out.append(Feature("end_L" if side == "left" else "end_R", z, resume=resume))
@@ -298,14 +306,24 @@ class JunctionTracker:
 
     def junctions(self):
         """Confirmed tracks grouped into junctions, nearest first (corners are stop-point shapes, not junction parts)."""
-        tracks = sorted((t for t in self.tracks if t.confirmed and not t.kind.startswith("corner")), key=lambda t: t.near)
+        tracks = [t for t in self.tracks if t.confirmed and not t.kind.startswith("corner")]
         groups = []
-        for t in tracks:
-            if groups and t.near - groups[-1][-1].near <= GROUP_CM:
+        for t in sorted((t for t in tracks if t.kind != "cross"), key=lambda t: t.z):     # Lane ends first.
+            if groups and t.z - groups[-1][-1].z <= GROUP_CM:
                 groups[-1].append(t)
             else:
                 groups.append([t])
-        return [Junction(g) for g in groups]
+        for c in sorted((t for t in tracks if t.kind == "cross"), key=lambda t: t.z):
+            # The nearest group of lane ends this line across lies past by a road's width (any width in CROSS_GAP), if any
+            # still has no line across: it is that junction's far side.
+            fit = [g for g in groups if all(t.kind != "cross" for t in g)
+                   and CROSS_GAP[0] <= c.z - min(t.z for t in g) <= CROSS_GAP[1]]
+            if fit:
+                max(fit, key=lambda g: min(t.z for t in g)).append(c)
+            else:
+                groups.append([c])
+        js = [Junction(g) for g in groups]
+        return sorted(js, key=lambda j: j.z_near)
 
 
 class JunctionWatch:
@@ -377,7 +395,10 @@ class JunctionWatch:
         by default): its near edge, plus the crossing road. None when unknown."""
         j = self.last_used if j is None else j
         near = self.near_now(j)
-        return None if near is None else near + ROAD_CM
+        if near is None:
+            return None
+        road = j.z_cross - j.z_near if j is not None and j.z_cross is not None and j.z_cross > j.z_near else ROAD_CM
+        return near + road
 
 
 # --- Stop points by line shape (go_to) ---

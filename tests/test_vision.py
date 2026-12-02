@@ -4854,6 +4854,26 @@ def test_junction_v2():
           == ["T", "plus", "L_right", "side_left", "side_right"])
 
 
+def test_road_width():
+    print("\n[v2: a junction whatever the crossing road's width (10 to 30 cm on the track)]")
+    import junction as J
+    for gap in (10.0, 20.0, 30.0):
+        tr = J.JunctionTracker()
+        s = 0.0
+        for k in range(8):      # Driving 1.5 cm a frame towards a lane end at 40 cm and a line across gap cm past it.
+            tr.update([J.Feature("end_R", 40.0 - s), J.Feature("cross", 40.0 + gap - s)], s)
+            s += 1.5
+        js = tr.junctions()
+        check(f"road {gap:g} cm wide: the lane end and the line across are one real junction",
+              len(js) == 1 and js[0].real and js[0].z_cross is not None, [(j.z_near, j.z_cross, j.real) for j in js])
+    tr = J.JunctionTracker()
+    s = 0.0
+    for k in range(8):      # A line across with no lane end before it: not a junction (a far line, a mat edge).
+        tr.update([J.Feature("cross", 50.0 - s)], s)
+        s += 1.5
+    check("a line across alone is not a junction", not any(j.real for j in tr.junctions()))
+
+
 def test_stop_slide():
     print("\n[cm= before a stop: ends earlier by the car's slide]")
     import course as cs
@@ -4909,7 +4929,7 @@ def main():
     lf.STOP_SLIDE_SEC = 0.0     # The fake car stops dead: the end points below are checked without the real car's slide.
     for t in (test_corrections, test_junction_lost, test_laneend, test_end_cm, test_gap_tip, test_end_ruler, test_align_steer, test_key_inbox, test_key_route, test_web_view, test_red_search, test_tools_read_web_keys, test_saved_with_run, test_fast_math, test_lane, test_gap, test_mat_mask, test_crosswalk, test_track_color,
               test_traffic_light, test_course_logic, test_calibration, test_motor, test_turn_align_stop, test_blind_and_bundles, test_lost_and_far, test_stripes_and_crossing,
-              test_driver_smoke, test_person_detect, test_person_near_decoys, test_person_look, test_person_photos, test_person_any, test_person_in_lane, test_next, test_speed_constant, test_person_stop, test_end_watch, test_set_speed, test_set_steer, test_reflections, test_glare_motion, test_landmarks, test_line_and_stop_points, test_stop_point_details, test_no_slowdown, test_random_courses, test_same_on_every_platform, test_go_dis, test_drive_log, test_safe_settings, test_start_checks, test_lane_track, test_lane_model_locked, test_junction_assist, test_lane_end_continues, test_lane_end_other_side, test_assist_fault, test_confirm_jump, test_calibrate_end, test_lane_pairs, test_web_dashboard, test_go_end_and_gap_hold, test_sharp_bend, test_junction_point, test_course_end_stops, test_drive_fixes, test_start_button, test_end_timing, test_fast_paths, test_junction_v2, test_stop_slide, test_terminal_enter, test_course_docs):
+              test_driver_smoke, test_person_detect, test_person_near_decoys, test_person_look, test_person_photos, test_person_any, test_person_in_lane, test_next, test_speed_constant, test_person_stop, test_end_watch, test_set_speed, test_set_steer, test_reflections, test_glare_motion, test_landmarks, test_line_and_stop_points, test_stop_point_details, test_no_slowdown, test_random_courses, test_same_on_every_platform, test_go_dis, test_drive_log, test_safe_settings, test_start_checks, test_lane_track, test_lane_model_locked, test_junction_assist, test_lane_end_continues, test_lane_end_other_side, test_assist_fault, test_confirm_jump, test_calibrate_end, test_lane_pairs, test_web_dashboard, test_go_end_and_gap_hold, test_sharp_bend, test_junction_point, test_course_end_stops, test_drive_fixes, test_start_button, test_end_timing, test_fast_paths, test_junction_v2, test_road_width, test_stop_slide, test_terminal_enter, test_course_docs):
         t()
     passed = sum(results)
     print(f"\n{passed}/{len(results)} passed")
