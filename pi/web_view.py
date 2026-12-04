@@ -33,15 +33,46 @@ def web_key():
         return key
 
 
+# Keys typed with the Korean layout on: the English key at the same place (two-set layout), shifted ones too.
+_KO_KEYS = dict(zip("ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔㅁㄴㅇㄹㅎㅗㅓㅏㅣㅋㅌㅊㅍㅠㅜㅡㅃㅉㄸㄲㅆㅒㅖ",
+                    "qwertyuiopasdfghjklzxcvbnmQWERTOP"))
+_KO_FIRST = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+_KO_MID = ["ㅏ", "ㅐ", "ㅑ", "ㅒ", "ㅓ", "ㅔ", "ㅕ", "ㅖ", "ㅗ", "ㅗㅏ", "ㅗㅐ", "ㅗㅣ", "ㅛ", "ㅜ", "ㅜㅓ", "ㅜㅔ", "ㅜㅣ", "ㅠ", "ㅡ",
+           "ㅡㅣ", "ㅣ"]
+_KO_LAST = ["", "ㄱ", "ㄲ", "ㄱㅅ", "ㄴ", "ㄴㅈ", "ㄴㅎ", "ㄷ", "ㄹ", "ㄹㄱ", "ㄹㅁ", "ㄹㅂ", "ㄹㅅ", "ㄹㅌ", "ㄹㅍ", "ㄹㅎ", "ㅁ", "ㅂ",
+            "ㅂㅅ", "ㅅ", "ㅆ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ"]
+_KO_PAIRS = {"ㄳ": "ㄱㅅ", "ㄵ": "ㄴㅈ", "ㄶ": "ㄴㅎ", "ㄺ": "ㄹㄱ", "ㄻ": "ㄹㅁ", "ㄼ": "ㄹㅂ", "ㄽ": "ㄹㅅ", "ㄾ": "ㄹㅌ", "ㄿ": "ㄹㅍ",
+             "ㅀ": "ㄹㅎ", "ㅄ": "ㅂㅅ", "ㅘ": "ㅗㅏ", "ㅙ": "ㅗㅐ", "ㅚ": "ㅗㅣ", "ㅝ": "ㅜㅓ", "ㅞ": "ㅜㅔ", "ㅟ": "ㅜㅣ", "ㅢ": "ㅡㅣ"}
+
+
+def english_keys(text):
+    """Text typed with the Korean layout on, as the English keys pressed (ㅈ -> w; a syllable the input method built from
+    several keys, such as 녀 from s u, back into those keys). Other characters are left as they are."""
+    out = []
+    for c in text:
+        code = ord(c) - 0xAC00
+        if 0 <= code < 11172:       # A whole syllable: its parts, in the order they were typed.
+            jamo = _KO_FIRST[code // 588] + _KO_MID[(code % 588) // 28] + _KO_LAST[code % 28]
+        else:
+            jamo = _KO_PAIRS.get(c, c)
+        out.append("".join(_KO_KEYS.get(j, j) for j in jamo))
+    return "".join(out)
+
+
 def terminal_lines(fd):
     """Keys typed in the terminal, in its normal line mode: nothing counts until Enter. Each finished line gives its keys
-    (spaces left out); an empty line (Enter alone) gives Enter, "\n". "" while no line is finished, or the terminal gone."""
+    (spaces left out); an empty line (Enter alone) gives Enter, "\n". "" while no line is finished; "q" once the terminal is gone."""
     if not select.select([fd], [], [], 0)[0]:
         return ""
-    text = os.read(fd, 4096).decode("utf-8", "ignore")      # (Bytes: the terminal's own line, no Python buffer.)
+    data = os.read(fd, 4096)        # (Bytes: the terminal's own line, no Python buffer.)
+    if not data:
+        # End of input (ssh dropped, window closed): quit without saving ("q" in every tool), so the camera is let go. Above
+        # all not Enter: that saves what was half registered.
+        return "q"
+    text = data.decode("utf-8", "ignore")
     keys = ""
     for line in text.split("\n")[:-1] if text.endswith("\n") else text.split("\n"):
-        line = "".join(line.split())
+        line = english_keys("".join(line.split()))
         keys += line if line else "\n"
     return keys
 

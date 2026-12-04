@@ -253,6 +253,7 @@ LANEEND_BEND_PX = 15.0  # The other line that far off its straight path, the sam
 LANEEND_BEND_GROW = 10.0    # Or bending away that much more over those rows. Measured: curves 16-36 px, side roads under 5 px.
 LANEEND_CURVE_HOLD = 0.6    # The other line out of sight just after a curve was seen: still the curve for this long (s).
 LANEEND_CURVE = 0.35    # Above its end, line pixels this close to where it would go on (in lane widths) mean it bends on: a curve, not an end.
+CROSSED_FLICKER = 2     # pass_crosswalk: a crosswalk seen again for up to this many frames in a row (a reflection) keeps "passed" counting.
 LANEEND_MAX_SEC = None  # (None: no limit.) The last distance takes at most this long. It starts as soon as the line end is confirmed, as far off as that is.
 END_MAX_SEC = None      # (None: no limit.) cm=: the last distance takes at most this long. It is bounded because lost-lane back-up is off during it.
 EDGE_STOP_Y = 0.63      # Stop when the mat in front of the car ends at this frame height (the mat edge). [narrow FOV 0.7]
@@ -462,6 +463,9 @@ def save_vision(**values):
 
 load_vision()
 
+LIGHT_NEAR_BOX = 0.15   # wait_green with a registered light: a green lamp this near (share of the frame) a box dragged at registration
+                        # counts even when the red seen was elsewhere. The camera sees the room: a red case on a stool reads as a red
+                        # light (recording 20261204-184313), and the car then waited for a green there forever. None: off.
 LIGHT_MODEL = None      # Traffic light registered with aicar light (landmarks.LightModel), or None: the color thresholds above are used.
 XWALK_MODEL = None      # Crosswalk registered with aicar crosswalk (landmarks.CrosswalkModel), for _to_crosswalk / _pass_crosswalk.
 LINE_MODEL = None       # Lane lines registered with aicar line (landmarks.LineModel): sets the reflection cut to this venue's paint.
@@ -2809,7 +2813,10 @@ class CourseRunner:
                 if len(self.red_boxes) < 6 and not any(
                         abs(box[0] - b[0]) < max(b[2], 4) and abs(box[1] - b[1]) < max(b[3], 4) for b in self.red_boxes):
                     self.red_boxes.append(box)
-        green_here = lamps is None or self.near_red(lamps.get("green"))
+        g = (lamps or {}).get("green")
+        green_here = lamps is None or self.near_red(g) or (
+            g is not None and LIGHT_MODEL is not None and LIGHT_NEAR_BOX is not None
+            and LIGHT_MODEL.near((g[0] + g[2] / 2) / FRAME_W, (g[1] + g[3] / 2) / FRAME_H, LIGHT_NEAR_BOX))
         step = self.step()
         # During a turn, a new lane needs a line just ahead plus position and heading (TURN_END_*). Corner tape can match position alone.
         # Its heading is near ±1, so it is rejected here, while the exit straight has heading near 0 and is accepted.
@@ -2875,6 +2882,8 @@ class CourseRunner:
                 if self.miss[k] >= BLIND_REARM_FRAMES:
                     self.armed[k] = True
                 continue
+            if (not v and k in ("crossed", "_crossed") and self.hits[k] > 0 and self.miss[k] <= CROSSED_FLICKER):
+                continue    # A crosswalk seen again for a frame or two (a reflection) does not undo "passed" (no time limit).
             self.hits[k] = self.hits[k] + 1 if v else 0
             self.since[k] = (self.since[k] if self.since[k] is not None else now) if v else None
             if not v:

@@ -59,6 +59,13 @@ class LightModel:
     def colors(self):
         return {s["color"] for s in self.samples}
 
+    def near(self, fx, fy, margin):
+        """Whether a point (fractions of the frame) lies within margin of a lamp box dragged at registration. True when
+        no sample has a box (nothing to go by)."""
+        boxes = [s["box"] for s in self.samples if isinstance(s.get("box"), (list, tuple)) and len(s["box"]) == 4]
+        return not boxes or any(b[0] - margin <= fx <= b[2] + margin and b[1] - margin <= fy <= b[3] + margin
+                                for b in boxes)
+
     @staticmethod
     def sample(frame, box):
         """A lamp from the box (fractions of the frame) dragged around a lit lamp, or (None, reason)."""

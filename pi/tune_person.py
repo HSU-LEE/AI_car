@@ -28,7 +28,6 @@ BOX_STEP = 0.03         # Guide box step per key press, as a fraction of the fra
 BOX_MIN = 0.15          # Smallest guide box side, as a fraction of the frame.
 MOVES = {"w": (0, -1), "s": (0, 1), "a": (-1, 0), "d": (1, 0)}
 # The same physical keys while the keyboard is in Korean mode.
-HANGUL = dict(zip("ㅈㅁㄴㅇㅋㅌㅅㅕㅂ", "wasdzxtuq"))
 HELP = """
   Stand the LEGO figure inside the yellow box, all of it. Its feet set where the car stops.
   Turn the figure and take your hand away: a view is taken by itself. Take front, side and back, then press Enter.
@@ -72,7 +71,7 @@ def resize_box(box, steps):
 def read_keys(fd):
     """Keys typed on the terminal (counted once Enter is pressed; Enter alone is Enter), in English-mode letters. A Korean
     key is several bytes, and the Pi's locale may not be UTF-8: terminal_lines reads bytes."""
-    return "".join(HANGUL.get(c, c.lower()) for c in terminal_lines(fd))
+    return terminal_lines(fd).lower()     # (Korean-layout keys come back as English ones: web_view.english_keys)
 
 
 def main():

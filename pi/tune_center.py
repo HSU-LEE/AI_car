@@ -15,6 +15,7 @@ import sys
 
 from car import CALIB_FILE, STEER_INVERT, Car, load_calib, load_trim, steer_terms, stop_on_signals
 from safe_io import write_json
+from web_view import english_keys
 
 MAX_TRIM = 20
 
@@ -24,7 +25,7 @@ def getkeys():
     line = sys.stdin.readline()
     if line == "":
         return ""
-    return "".join(line.split()) or "\n"
+    return english_keys("".join(line.split())) or "\n"     # (Korean-layout keys too: ㅁ is a)
 
 
 def main():

@@ -5116,6 +5116,12 @@ def main():
     lf.JUNCTION_ENGINE = "v1"
     lf.STOP_SLIDE_SEC = 0.0     # The fake car stops dead: the end points below are checked without the real car's slide.
     lf.REFLECT_ON = True        # The reflection filter is off for the black-tape track; its own tests check it working.
+    # Off on the car now (no time limits, the set speed sent as it is): the tests check these mechanisms at their former values.
+    lf.STEP_MAX_SEC, lf.END_MAX_SEC, lf.LANEEND_MAX_SEC = 20, 5.0, 12.0
+    lf.MOTOR_MIN, lf.MOTOR_MIN_TURN, lf.HARD_STEER_BOOST = 0.3, 0.3, 0.15
+    # junction.py loosened for the shiny mat (20261204): the v2 tests were written for the stricter values.
+    import junction as _jv2
+    _jv2.CONFIRM_HITS, _jv2.RESUME_SIGHTINGS, _jv2.RESUME_NOISE = 3, 3, 0.2
     for t in (test_corrections, test_junction_lost, test_laneend, test_end_cm, test_gap_tip, test_end_ruler, test_align_steer, test_key_inbox, test_key_route, test_web_view, test_red_search, test_tools_read_web_keys, test_saved_with_run, test_fast_math, test_lane, test_gap, test_mat_mask, test_crosswalk, test_track_color,
               test_traffic_light, test_course_logic, test_calibration, test_motor, test_turn_align_stop, test_blind_and_bundles, test_lost_and_far, test_stripes_and_crossing,
               test_driver_smoke, test_person_detect, test_person_near_decoys, test_person_look, test_person_photos, test_person_any, test_person_in_lane, test_next, test_speed_constant, test_person_stop, test_end_watch, test_set_speed, test_set_steer, test_reflections, test_glare_motion, test_landmarks, test_line_and_stop_points, test_stop_point_details, test_no_slowdown, test_random_courses, test_same_on_every_platform, test_go_dis, test_drive_log, test_safe_settings, test_start_checks, test_lane_track, test_lane_model_locked, test_junction_assist, test_lane_end_continues, test_lane_end_other_side, test_assist_fault, test_confirm_jump, test_calibrate_end, test_lane_pairs, test_web_dashboard, test_go_end_and_gap_hold, test_sharp_bend, test_junction_point, test_course_end_stops, test_drive_fixes, test_start_button, test_end_timing, test_fast_paths, test_junction_v2, test_road_width, test_v2_paths, test_close_junctions, test_stop_slide, test_terminal_enter, test_course_docs):

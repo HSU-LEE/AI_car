@@ -369,7 +369,7 @@ def to_gap(at=0.85, slow=None, speed=None, steer=None, min_speed=None, shift=Non
 
 
 def to_end(at=0.5, slow=None, blind_sec=0.0, speed=None, shift=None, cm=10, max_sec=None, steer=None, min_speed=None, sec=None, lanes=None):
-    cm = _lanes_cm(lanes, cm, "to_end")
+    cm = _lanes_cm(lanes, None if lanes is not None else cm, "to_end")     # (lanes= replaces the default cm=10.)
     if sec is not None and max_sec is not None:
         raise ValueError("to_end(): give sec= or max_sec=, not both")
     return _auto(follow(until="end", speed=speed, at=at, slow=slow, blind_sec=blind_sec, shift=shift, cm=cm,
