@@ -234,6 +234,7 @@ CROSS_PAST_CM = 5.0         # cross(): ends once the car front is this far past 
 END_JUMP_SHARE = 0.06       # The ruler's jump limits (-6..+3 cm) widen by this share of the distance read (2-3 px far off).
 LANEEND_MAX_CM_V2 = 45.0    # v2: the junction is tracked from far off (up to the ROI top, view_far_cm(): about 80 cm now), so
                             # cm= up to this works.
+NEXT_DELAY_SEC = 0.5        # next(): after Enter or the button, the course goes on this much later (hand off the car).
 STOP_SLIDE_SEC = 0.18   # cm= before a stop: the car slides about this long at its speed after the motor stops (measured 3.4 cm
                         # at 18.7 cm/s), so the action ends that much earlier and the car comes to rest at cm=.
 LANEEND_LINE_GAP = 20.0 # When no line end is found, it is taken this far before the line across (cm), unless the two were seen together and
@@ -2653,14 +2654,17 @@ class CourseRunner:
         self.junc_gone = 0          # Frames in a row it has been absent since, with the lane still visible.
         self.junc_hold = 0          # Frames in a row the low cross line has been seen. A gap starts this over.
         self.entered = False        # next(): Enter was pressed during this action.
+        self.entered_at = None      # next(): the time of that press (the action goes on NEXT_DELAY_SEC after it).
 
     def waiting_enter(self):
         step = self.step()
         return step is not None and step["until"] == "enter"
 
     def press_enter(self):
-        """Enter on the page. Counts only at a next(), so one pressed earlier cannot skip it."""
-        self.entered = self.waiting_enter()
+        """Enter (page, terminal or the start button). Counts only at a next(), so one pressed earlier cannot skip it.
+        The action then ends NEXT_DELAY_SEC later (the hand off the car first); a second press does not restart that."""
+        if self.waiting_enter() and not self.entered:
+            self.entered, self.entered_at = True, None
 
     def step(self):
         step = self.course[self.idx] if self.idx < len(self.course) else None
@@ -2679,6 +2683,7 @@ class CourseRunner:
         self.clear_junction_latch()
         self.blind_top_y = None
         self.entered = False    # next(): Enter counts only once this action is running.
+        self.entered_at = None
         self.count = 0          # nth=: how many of this action's until events have passed so far.
         if self.idx > 0 and self.course[self.idx - 1]["do"] == "back" and hasattr(self, "jw"):
             self.forget_shapes()    # After back(): the distance reversed is only roughly counted (as after a back-up).
@@ -3103,7 +3108,10 @@ class CourseRunner:
                 return
             elapsed = now - self.step_start
             if step["until"] == "enter":     # wait(sec, until="enter"): Enter, or the time, whichever comes first.
-                reason = ("Enter" if self.entered else "time" if step["sec"] is not None and elapsed >= step["sec"]
+                if self.entered and self.entered_at is None:
+                    self.entered_at = now       # The press is counted from this frame: NEXT_DELAY_SEC later it goes on.
+                pressed = self.entered and now - self.entered_at >= NEXT_DELAY_SEC
+                reason = ("Enter" if pressed else "time" if step["sec"] is not None and elapsed >= step["sec"]
                           else "max time" if step["max"] is not None and elapsed >= step["max"] else None)
             elif step["sec"] is not None and step["until"] is None:
                 reason = "time" if elapsed >= step["sec"] else None
