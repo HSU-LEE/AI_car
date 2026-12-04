@@ -105,7 +105,7 @@ def _step(do, angle, sec, until, **opt):
     slow = opt.get("slow")
     for name, value, lo, hi in (("min_sec", min_sec, 0, 600), ("max_sec", max_sec, 0, 600),
                                 ("hold_sec", hold, 0, 600), ("blind_sec", blind, 0, 600),
-                                ("deg", deg, 0, 360), ("steer", steer, 0, 90)):
+                                ("deg", deg, 0, 360), ("steer", steer, 1, 90)):
         if value is not None and _bad_num(value, lo, hi):
             raise ValueError(f"{do}(): {name} must be {lo:g} to {hi:g}")
     if deg is not None and deg <= 0:
@@ -203,10 +203,11 @@ def left(sec=None, angle=None, until=_MISSING, speed=None, **opt):
     return _step("left", None if angle is None else -abs(angle), sec, _timed_until(sec, until, "lane"), speed=speed, **opt)
 
 
-def turn(direction, **opt):
+def turn(direction, sec=None, angle=None, **opt):
     if direction not in ("left", "right"):
         raise ValueError(f'turn(): direction must be "left" / "right"{_hint(direction, ("left", "right"))}')
-    return (right if direction == "right" else left)(**opt)
+    given = {k: v for k, v in (("sec", sec), ("angle", angle)) if v is not None}
+    return (right if direction == "right" else left)(**given, **opt)
 
 
 def curve(angle, sec=None, until=None, speed=None, **opt):
@@ -285,8 +286,13 @@ def to_junction(at=None, slow=None, blind_sec=0.5, speed=None, nth=1, cm=None, s
     step = _auto(follow(until="junction", shift=shift, speed=speed, at=at, slow=slow, blind_sec=blind_sec, nth=nth if nth > 1 else None, gap=gap, cm=cm, steer=steer, max_sec=sec, min_speed=min_speed), speed, SPEED)
     return dict(step, cm_default=True) if cm is None and at is None else step
 
-def go(at=None, slow=None, blind_sec=0.5, speed=None, nth=1, cm=15, steer=None, sec=None, min_speed=None, shift=None, gap=None, lanes=None):
+GO_CM = 15     # go() with neither cm=, lanes= nor at=: ends with the lane end this far ahead.
+
+
+def go(at=None, slow=None, blind_sec=0.5, speed=None, nth=1, cm=None, steer=None, sec=None, min_speed=None, shift=None, gap=None, lanes=None):
     cm = _lanes_cm(lanes, cm, "go")
+    if cm is None and at is None:
+        cm = GO_CM
     if nth is None:
         nth = 1
     if isinstance(nth, bool) or not isinstance(nth, int) or nth < 1:
@@ -333,6 +339,8 @@ def go_to(name, offset=0, nth=1, slow=None, speed=None, steer=None, sec=None, mi
     if sec is not None and _bad_num(sec, 0, 600):
         raise ValueError(f"go_to(): sec must be 0 to 600 ({sec})")
     if not STOP_POINTS_ON:
+        if offset:
+            print(f'[warning] go_to("{"|".join(names)}", offset={offset}): STOP_POINTS_ON = False, so it is go() to the next junction (offset= is not used)')
         return go(cm=cm, slow=slow, blind_sec=blind_sec, speed=speed, nth=nth, gap=gap, steer=steer, sec=sec, min_speed=min_speed, shift=shift)
     if cm is not None:
         print(f'[warning] go_to("{"|".join(names)}", cm={cm}): cm= is only used when STOP_POINTS_ON = False. The stop point stops where it was registered (move it with offset=)')
@@ -452,6 +460,8 @@ def _turn_align_stop(turn_fn, stop_sec, speed=None, angle=21, blind_sec=None, ma
     align_speed = ALIGN_SPEED if speed is None else speed
     if blind_sec is None:
         blind_sec = round(TURN_BLIND * TURN_BLIND_SPEED / max(turn_speed, TURN_BLIND_SPEED), 2)
+    if _bad_num(min_sec, 0, 600):
+        raise ValueError(f"min_sec must be 0 to 600 ({min_sec})")
     max_sec = max(max_sec, min_sec + 1.0)
     if not isinstance(align, bool):
         raise ValueError(f"align must be True or False ({align})")

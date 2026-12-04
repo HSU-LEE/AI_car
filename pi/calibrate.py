@@ -49,11 +49,14 @@ def detect_track_color(frames):
     """Judge track color from floor brightness, the median of the lane region: "white" (black floor, white line) or "black" (white floor, black line)."""
     grays = [roi_gray(f) for f in frames]
     med = float(np.median([np.median(g) for g in grays]))
-    lo = float(np.median([np.percentile(g, 3) for g in grays]))
-    hi = float(np.median([np.percentile(g, 97) for g in grays]))
-    # The lines are the few pixels far from the floor's brightness: darker ones (lo far below) are black lines on a
-    # light floor, whatever the room's light (a fixed 128 misreads a light floor in a dim room).
-    return ("black" if med - lo > hi - med else "white"), med
+    # The floor is most of the lane region, the lines a small part: split the picture into its two brightness groups
+    # (Otsu) and see which side the floor's median is on. Glare spots and a dark wall are too few to move it, and the room's
+    # light does not matter (a fixed 128 misread a light floor in a dim room; the 3 % tails misread glare as the lines).
+    bright = []
+    for g in grays:
+        thr, _ = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        bright.append(float(np.mean(g > thr)))
+    return ("black" if float(np.median(bright)) > 0.5 else "white"), med
 
 
 REFLECT_RANGE = (0.2, 0.45)     # The cut is kept inside this range.

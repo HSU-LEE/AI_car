@@ -221,10 +221,12 @@ LANEEND_OFFSET_CM = -14.5   # Added to every line-end distance read from the cam
                         # calibrate.py --end CM measures it on the car and saves it in vision.json (laneend_offset_cm), which wins.
 # The settings below are all distances from the car front, as shown on screen (LANE END) and written as cm=.
 LANEEND_BASE_CM = 10.0  # to_junction() with no cm=: ends with the line end this far ahead. to_junction(cm=20) ends at 20 cm.
-LANEEND_MIN_CM = 4.5    # The nearest cm= ever: laneend_min() gives the real one from the calibration (about 16 cm now).
+LANEEND_MIN_CM = 4.5    # The nearest cm= kept. The picture reads a lane end down to laneend_read_min() (about 16 cm with the
+                        # current calibration); v2 counts the rest by the distance driven.
 LANEEND_MAX_CM = 28.0   # v1 only: the farthest it was read and confirmed with the old view (top about 31 cm). v2: LANEEND_MAX_CM_V2.
 END_JUMP_SHARE = 0.06       # The ruler's jump limits (-6..+3 cm) widen by this share of the distance read (2-3 px far off).
-LANEEND_MAX_CM_V2 = 45.0    # v2: the junction is tracked from far off (its lane end read to 60 cm and more), so cm= up to this works.
+LANEEND_MAX_CM_V2 = 45.0    # v2: the junction is tracked from far off (up to the ROI top, view_far_cm(): about 80 cm now), so
+                            # cm= up to this works.
 STOP_SLIDE_SEC = 0.18   # cm= before a stop: the car slides about this long at its speed after the motor stops (measured 3.4 cm
                         # at 18.7 cm/s), so the action ends that much earlier and the car comes to rest at cm=.
 LANEEND_LINE_GAP = 20.0 # When no line end is found, it is taken this far before the line across (cm), unless the two were seen together and
@@ -2447,6 +2449,7 @@ class Steering:
 
     def output(self, target, now, smooth=None):
         """Turn a target angle into the actual steering angle, smoothed and rate-limited. Every course action goes through this."""
+        self._undo = (self.angle, self.out_t)     # output_instead(): this frame's call taken back.
         if self.out_t is None:
             dt = 1 / 30
         elif now > self.out_t:
@@ -2459,6 +2462,14 @@ class Steering:
         step = STEER_RATE * dt      # Maximum turn in one frame.
         self.angle += float(np.clip(target - self.angle, -step, step))
         return self.angle
+
+    def output_instead(self, target, now, smooth=None):
+        """output() for a target that replaces the one already given this frame (back_up's retrace over lane following's):
+        as if only this one had been given, so the frame's time step is not spent twice (a second call has dt 0)."""
+        undo = getattr(self, "_undo", None)
+        if undo is not None and self.out_t == now:
+            self.angle, self.out_t = undo
+        return self.output(target, now, smooth)
 
     def __call__(self, offset, heading, now):
         return self.output(self.lane(offset, heading, now), now)
@@ -2494,12 +2505,12 @@ def laneend_max():
 
 
 class CourseRunner:
-    odo_speed = 0.0     # cm/s the odometer counts this frame (Driver fills it): the stop lead when no line speed is known.
     """Run COURSE actions from top to bottom.
 
     Each action ends on sec (a fixed time) or until (junction, crosswalk, new lane, lane gap, or green light),
     and stays inside min_sec to max_sec. speed applies only during that action.
     """
+    odo_speed = 0.0     # cm/s the odometer counts this frame (Driver fills it): the stop lead when no line speed is known.
 
     EVENT_NAMES = {"junction": "junction", "crosswalk": "crosswalk", "lane": "new lane",
                    "gap": "lane gap", "end": "end (junction line or lane gap)", "crossed": "crosswalk passed", "green": "green light", "obstacle": "obstacle", "clear": "obstacle cleared",
@@ -2929,7 +2940,8 @@ class CourseRunner:
         if self.ruler.z is None and near is None:
             return True
         # The speed for the lead: measured on the line, else the odometer's (v2 often has no line reading near the end).
-        speed = (self.ruler.speed or self.odo_speed) if self.moving else 0.0
+        ruled = self.ruler.speed if self.ruler.speed and self.ruler.speed >= END_MIN_SPEED else None
+        speed = (ruled or self.odo_speed) if self.moving else 0.0
         lead = self.stop_lead(speed)
         if self.ruler.z is not None and self.ruler.kind == "laneend" and \
                 (near is None or abs(self.ruler.z + LANEEND_OFFSET_CM - near) <= junction_v2.GROUP_CM):
@@ -2975,15 +2987,16 @@ class CourseRunner:
             self.begin(now)
         self.watch(junction, crosswalk, det, ys, light, lamps, obstacle, now)
         if self.jw is not None and ys is not None and "jfeatures" in ys:
-            self.jw.update(ys["jfeatures"], ys["odo_s"])
+            self.jw.update(ys["jfeatures"], ys["odo_s"], ys.get("odo_raw"))
         self.track_end(ys or {}, now)
         while (step := self.step()) is not None:
             if step["do"] == "finish":
                 self.done = True
                 return
             elapsed = now - self.step_start
-            if step["until"] == "enter":
-                reason = "Enter" if self.entered else None
+            if step["until"] == "enter":     # wait(sec, until="enter"): Enter, or the time, whichever comes first.
+                reason = ("Enter" if self.entered else "time" if step["sec"] is not None and elapsed >= step["sec"]
+                          else "max time" if step["max"] is not None and elapsed >= step["max"] else None)
             elif step["sec"] is not None and step["until"] is None:
                 reason = "time" if elapsed >= step["sec"] else None
             elif step["sec"] is not None and elapsed >= step["sec"]:
@@ -3453,7 +3466,7 @@ class Driver:
                 return steer
             back["used_at"] = sum(1 for t_end, _ in back["plan"] if t_end <= elapsed)
             angle = next((a for t_end, a in back["plan"] if t_end > elapsed), back["plan"][-1][1])
-            return self.steering.output(angle, now, 0.0)
+            return self.steering.output_instead(angle, now, 0.0)
         if (not lost_long or LOST_BACK_SEC <= 0 or course.stopped(now) or self.edge or self.lost_since == self.back_lost
                 or self.back_tries.get(course.idx, 0) >= LOST_BACK_TRIES):
             return steer
@@ -3462,7 +3475,7 @@ class Driver:
         self.back_lost = self.lost_since
         self.back_tries[course.idx] = self.back_tries.get(course.idx, 0) + 1
         print(f"\n[back-up] lane lost -> backing up the way it came for {self.back['len']:.1f}s ({self.back_tries[course.idx]}/{LOST_BACK_TRIES})")
-        return self.steering.output(plan[0][1], now, 0.0)
+        return self.steering.output_instead(plan[0][1], now, 0.0)
 
     def find_stop(self, step, dbg, now=None, frame=None):
         """go_to("A") or go_to("A|B"): the registered line shape among the tracked ones (junction.StopWatch), and how far
@@ -3875,18 +3888,23 @@ class Driver:
             self.odo.correct(watch.tracker.ratio if watch is not None else None)    # Last frame's lines: the real distance.
             cmd = 0.0 if course.paused else self.last_cmd      # Standing for the LEGO figure: not driving.
             # A speed measured on a line is for the command it was measured at: scaled to this one (slow= changes it).
-            measured = course.ruler.assumed_speed(cmd) if course.ruler.speed else None
+            # Only the junction's own lane end gives a speed worth blending in (a line across, a curve or a stripe can read
+            # 3-10 cm/s), and only a reading above END_MIN_SPEED.
+            ruler = course.ruler
+            measured = (ruler.assumed_speed(cmd) if ruler.kind == "laneend" and ruler.speed and ruler.speed >= END_MIN_SPEED
+                        else None)
             odo_s = self.odo.update(now, cmd, measured)
             course.odo_speed = self.odo.speed
             # The shapes are read only while this action or the next one looks for a junction or a stop point (about 5 ms
             # a frame on the Pi). The tracks still move on by the distance driven meanwhile.
             near = [course.step(), course.course[course.idx + 1] if course.idx + 1 < len(course.course) else None]
-            wanted = any(st is not None and st["until"] in ("junction", "_stop") for st in near)
+            # Not while turning: the car rotates, so the shapes seen do not come straight closer by the distance driven.
+            wanted = not course.turning(now) and any(st is not None and st["until"] in ("junction", "_stop") for st in near)
             feats = junction_v2.features(detect, me) if wanted else []
             if course.jw is not None:
-                jys = {"jfeatures": feats, "odo_s": odo_s}
+                jys = {"jfeatures": feats, "odo_s": odo_s, "odo_raw": self.odo.raw}
             if course.sw is not None:
-                course.sw.update(junction_v2.stop_features(detect, me, feats), odo_s)
+                course.sw.update(junction_v2.stop_features(detect, me, feats) if wanted else [], odo_s, self.odo.raw)
         self.find_stop(step, dbg, now, frame)
         # Traffic light: every frame while waiting for green. For the view only, every LIGHT_VIEW_EVERY frames (the last result is shown between).
         need_light = course.needs_light()
@@ -3909,6 +3927,8 @@ class Driver:
             course.local_light = "green" if "green" in colors else ("red" if "red" in colors else None)
         # LEGO figure: only while following the lane (follow, to_junction, go, ...) or in straight. Turns, stop, and wait do not look for it.
         looks = course.following() or (step is not None and step["do"] == "straight")
+        if self.person is not None and not looks:
+            self.person.drop_answer()       # A look from before a turn or a stop must not stop the car after it.
         hold = self.person is not None and looks and self.person.update(frame, now)
         course.paused = hold and not course.stopped(now) and (step is None or step["do"] != "finish")
         if course.paused:

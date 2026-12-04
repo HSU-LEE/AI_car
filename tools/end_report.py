@@ -30,7 +30,11 @@ END_BASE_CM = constant("END_BASE_CM", 38.0)
 LANEEND_MIN_CM = constant("LANEEND_MIN_CM", 4.5)
 LANEEND_MAX_CM = constant("LANEEND_MAX_CM", 28.0)
 # v2 junctions (the default) keep cm= up to LANEEND_MAX_CM_V2, as the drive does (lane_follow.laneend_max()).
-if re.search(r'^JUNCTION_ENGINE\s*=\s*"v2"', CODE.read_text(), re.M):
+try:
+    _v2 = bool(re.search(r'^JUNCTION_ENGINE\s*=\s*"v2"', CODE.read_text(), re.M))
+except OSError:
+    _v2 = False
+if _v2:
     LANEEND_MAX_CM = constant("LANEEND_MAX_CM_V2", 45.0)
 
 

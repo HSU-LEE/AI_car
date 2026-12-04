@@ -618,7 +618,7 @@ class PersonDetector:
         if w <= h:
             tall = max(h, int(self.tall * (y + h - self.horizon / 2)))
             wide = max(w, tall // 2)
-            x, y, w, h = x - (wide - w) // 2, max(y + h - tall, int(self.horizon / 2)), wide, 2 * tall - h
+            x, y, w, h = x - (wide - w) // 2, max(y + h - tall, int(self.horizon / 2), 0), wide, 2 * tall - h
         crop = q[max(y, 0):min(y + h, H), max(x, 0):min(x + w, W)]
         colored = crop[crop < HUE_BINS]
         return float((~self.seen_colors[colored]).mean()) if len(colored) else 0.0
@@ -841,7 +841,7 @@ class AnyFigure:
         small = cv2.resize(frame, (frame.shape[1] // 2, frame.shape[0] // 2), interpolation=cv2.INTER_AREA)
         _, s, v = cv2.split(cv2.cvtColor(small, cv2.COLOR_BGR2HSV))
         colored = (s >= ANY_S) & (v >= ANY_V) & (s.astype(np.uint16) * v >= ANY_C * 255)
-        colored[:int(self.horizon / 2)] = False
+        colored[:max(0, int(self.horizon / 2))] = False     # (A horizon above the frame: nothing to clear.)
         self.fg = colored.astype(np.uint8)
         count, labels, stats, _ = cv2.connectedComponentsWithStats(cv2.dilate(self.fg, ANY_JOIN), connectivity=8)
         boxes = []
@@ -955,7 +955,7 @@ class PersonWatch:
         self.gone_since = None          # While holding and not seeing it: when it was last seen. For the display.
         self.threaded, self.snapshot = threaded, snapshot
         self._job = self._answer = None
-        self._busy = False
+        self._busy = self._discard = False
         if threaded:
             self._cv = threading.Condition()
             threading.Thread(target=self._work, daemon=True).start()
@@ -978,7 +978,17 @@ class PersonWatch:
                 print(f"\n[person] look failed: {type(e).__name__}: {e}")
                 box = None
             with self._cv:
-                self._answer, self._busy = (box,), False
+                # drop_answer() while this look ran: it was for a frame from before, so it is not given out.
+                self._answer, self._busy = (None if self._discard else (box,)), False
+                self._discard = False
+
+    def drop_answer(self):
+        """Forget an answer for a frame from before (the car turned or stood meanwhile, PersonWatch not updated): the
+        next update looks afresh instead of acting on an old picture."""
+        if not self.threaded:
+            return
+        with self._cv:
+            self._answer, self._discard = None, self._busy
 
     def _checked(self, frame):
         """(looked, box) for this frame: looked now, or the worker's answer that came in since the last frame."""

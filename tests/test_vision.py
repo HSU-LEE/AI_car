@@ -4790,7 +4790,8 @@ def test_junction_v2():
     o2 = Odometer()
     o2.update(0.0, 0.5)
     o2.update(2.0, 0.5)
-    check("odometer: a long gap (a stop) counts at most 0.1 s", abs(o2.s - 0.1 * 0.5 * o2.cm_per_cmd) < 1e-6, o2.s)
+    import odometry
+    check("odometer: a long gap counts at most MAX_DT (0.5 s, the watchdog's)", abs(o2.s - odometry.MAX_DT * 0.5 * o2.cm_per_cmd) < 1e-6, o2.s)
     o3 = Odometer()
     o3.update(0.0, 0.5)
     o3.update(0.1, 0.5, measured=20.0)
@@ -4966,13 +4967,32 @@ def test_v2_paths():
     check("go_to: a shape already past its stop place is not picked; the one ahead is", tk is not None and tk.z > 30 and left > 0,
           (left, tk and tk.z))
 
+    import odometry
     od = Odometer(25.0)
     od.update(0.0, 0.8)
     od.update(0.05, 0.8)
     moved = od.s
-    od.update(1.0, 0.0)
-    check("odometer: standing (command 0, the LEGO figure stop) adds no distance; driving adds speed x time",
-          abs(moved - 0.8 * 25.0 * 0.05) < 1e-9 and od.s == moved, (moved, od.s))
+    for k in range(1, 30):
+        od.update(0.05 + k * 0.05, 0.0)
+    slid = od.s - moved
+    od.update(5.0, 0.0)
+    check("odometer: driving adds speed x time; a stop adds the slide (speed x SLIDE_SEC), then standing adds nothing",
+          abs(moved - 0.8 * 25.0 * 0.05) < 1e-9 and abs(slid - 20.0 * odometry.SLIDE_SEC) < 1e-6 and od.s == moved + slid,
+          (moved, slid, od.s))
+    for fps in (15, 30, 45):    # The real car does 0.75 of what the command says, lines read with 0.3 cm of noise.
+        od2, tr2 = Odometer(25.0), J.JunctionTracker()
+        rng = np.random.default_rng(fps)
+        true_s, scales = 0.0, []
+        for k in range(fps * 12):
+            od2.update(k / fps, 0.8)
+            true_s += 0.8 * 25.0 * 0.75 / fps
+            z = 70.0 - true_s % 50.0        # A shape every 50 cm, from 70 cm down to 20 cm.
+            tr2.update([J.Feature("end_R", z + rng.normal(0, 0.3))], od2.s, od2.raw)
+            od2.correct(tr2.ratio)
+            scales.append(od2.scale)
+        last = scales[-fps * 4:]
+        check(f"odometer at {fps} fps: the learned scale settles on the real 0.75 and stays (no swinging)",
+              abs(np.mean(last) - 0.75) < 0.03 and max(last) - min(last) < 0.08, (round(float(np.mean(last)), 3), round(max(last) - min(last), 3)))
 
 
 def test_stop_slide():

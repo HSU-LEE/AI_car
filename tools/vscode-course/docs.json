@@ -2,7 +2,7 @@
   "options": {
     "at": "감지 위치(0.4~1.0). 카메라 화면에서 이 높이까지 내려오면 끝납니다. 클수록 차에 가깝습니다.",
     "slow": "선에 가까워질수록 이 속도까지 줄입니다(0~1). SLOWDOWN_ON = True일 때만 줄입니다.",
-    "speed": "이 동작의 주행 속도(0~1). 없으면 set_speed()나 SPEED를 따릅니다.",
+    "speed": "이 동작의 주행 속도(0~1). 없으면 차선 따라가기 동작(follow, go, to_junction 등)은 set_speed()나 SPEED를 따르고, straight·right·left·turn·curve·back은 aicar go의 속도(기본 0.3)를 따릅니다.",
     "blind_sec": "시작한 뒤 이 시간(초) 동안은 끝 조건을 보지 않습니다.",
     "min_sec": "적어도 이 시간(초) 동안은 계속합니다.",
     "max_sec": "조건이 오지 않아도 이 시간(초)이 지나면 끝납니다.",
@@ -124,7 +124,9 @@
     "turn": {
       "doc": "방향을 값으로 받아 left() 또는 right()를 부릅니다. 같은 코스를 방향만 바꿔 쓸 때 편합니다.",
       "params": {
-        "direction": "\"left\" 또는 \"right\""
+        "direction": "\"left\" 또는 \"right\"",
+        "sec": "이 시간(초) 동안 돕니다. left()/right()의 sec와 같습니다.",
+        "angle": "조향각(도). left()/right()의 angle과 같습니다."
       },
       "examples": [
         "turn(\"right\")"
@@ -236,6 +238,7 @@
       "params": {
         "cm": "차 앞에서 교차로 지점까지 남길 거리(cm, 기본 15)",
         "lanes": "cm 대신 차선 폭(20cm) 기준으로 적습니다. cm와 같이 쓸 수 없습니다.",
+        "at": "화면 높이(0~1)로 교차로를 셉니다. cm=을 같이 주지 않으면 at=만으로 끝납니다.",
         "sec": "교차로를 못 만나도 이 시간(초)이 지나면 끝납니다.",
         "nth": "nth=2면 교차로 하나를 지나치고 두 번째에서 끝납니다."
       },
@@ -640,7 +643,7 @@
     "lanes": {
       "range": [
         0,
-        5
+        3
       ],
       "unit": "차선 폭",
       "common": [
