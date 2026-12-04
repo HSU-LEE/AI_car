@@ -82,7 +82,10 @@ def main():
         rows = rows[a:b + 1]
 
     # Same decisions as a real run, including course options and the LEGO figure saved with the recording.
-    driver = lf.Driver(course_list, base_speed=saved.get("base_speed") or lf.BASE_SPEED, person=lf.load_person(run / lf.PERSON_FILE.name))
+    # Started where the drive did (--start), with the distance sensor as recorded (start_gate() waits as it did).
+    obs = lf.ReplayObstacle() if rows and rows[0].get("obs", "") != "" else None
+    driver = lf.Driver(course_list, start=int(saved.get("start") or 1), base_speed=saved.get("base_speed") or lf.BASE_SPEED,
+                       obstacle=obs, person=lf.load_person(run / lf.PERSON_FILE.name))
     detect, steering, course = driver.detect, driver.steering, driver.course
     out = Path(args.out) if args.out else run / "replay.mp4"
     writer = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"mp4v"), 20,
@@ -99,6 +102,8 @@ def main():
         before = course.idx
         if row.get("status") != "WAIT ENTER":       # next(): Enter goes on where the recording stopped waiting.
             course.press_enter()
+        if obs is not None:
+            obs.set_from(row)
         _, _, dbg = driver.tick(frame, now, show=True)
         light, det = driver.light, driver.det
         junctions += course.idx != before

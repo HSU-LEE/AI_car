@@ -1409,10 +1409,16 @@ def test_person_photos():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "person.json"
         det.save(path)
-        check("saved as photo files", len(list((Path(tmp) / P.PHOTO_DIR).glob("*.jpg"))) == len(det.views))
+        photos = P.photo_dir(path)
+        check("saved as photo files, in the folder person.json names", len(list(photos.glob("*.jpg"))) == len(det.views)
+              and photos.name.startswith(P.PHOTO_DIR))
+        det.save(path)
+        again_dir = P.photo_dir(path)
+        check("saving again: a new folder, named in the file, and the old one gone (never old file with new photos)",
+              again_dir != photos and not photos.exists() and again_dir.is_dir())
         again = PersonDetector.load(lf.HORIZON_Y, path)
         check("compared by photo after loading too", again.photo_sigs is not None and again(fig, (0, 1), 198) is not None)
-        (Path(tmp) / P.PHOTO_DIR / "000.jpg").unlink()
+        (P.photo_dir(path) / "000.jpg").unlink()
         old = PersonDetector.load(lf.HORIZON_Y, path)
         check("loads without error even if a photo file is gone", old is not None and old.photo_sigs is None)
     count = len(det.views)
@@ -5008,6 +5014,33 @@ def test_close_junctions():
     js = [(j.type, round(j.z_near, 1), j.z_cross is not None) for j in tr.junctions() if j.real]
     check("a + and the T after it: two real junctions, the line across with the T", len(js) == 2 and js[0][0] == "plus"
           and not js[0][2] and js[1][0] == "T" and js[1][2], js)
+    tr = J.JunctionTracker()
+    s_cm = 0.0
+    for k in range(8):      # The same, but the T's lane ends not seen yet: only its line across, 40 cm past the +'s ends.
+        z = -s_cm
+        tr.update([J.Feature("end_L", 30.0 + z, resume=True), J.Feature("end_R", 30.0 + z, resume=True),
+                   J.Feature("cross", 70.0 + z)], s_cm)
+        s_cm += 1.5
+    js = [(j.type, j.z_cross is not None, j.real) for j in tr.junctions()]
+    check("a + (lines start again) does not take the next junction's line across, though it lies within reach",
+          ("plus", False, True) in js and ("dead_end", True, False) in js, js)
+    tr = J.JunctionTracker()
+    s_cm = 0.0
+    for k in range(8):      # A + approached at an angle: its two lane ends 11 cm apart, both lines start again.
+        tr.update([J.Feature("end_L", 30.0 - s_cm, resume=True), J.Feature("end_R", 41.0 - s_cm, resume=True)], s_cm)
+        s_cm += 1.5
+    js = [j.type for j in tr.junctions() if j.real]
+    check("a + approached at an angle stays one junction (not counted twice)", js == ["plus"], js)
+    w = J.JunctionWatch()
+    s_cm = true = 0.0
+    for k in range(40):     # Counted, then the wheels spin (real 0.3 of the odometer): its own lane end is never dropped.
+        w.update([J.Feature("end_R", max(40.0 - true, 12.0)), J.Feature("cross", max(60.0 - true, 32.0))], s_cm)
+        if w.fired is None:
+            w.event(cm=15)
+        s_cm += 1.5
+        true += 1.5 if w.fired is None else 0.45
+    check("the counted junction's lane end is kept while the action runs, even when it disagrees with the odometer",
+          w.fired is not None and w.near_now() is not None, (w.fired and w.fired.ids, [(t.id, t.agree) for t in w.tracker.tracks]))
     tr = J.JunctionTracker()
     s_cm = 0.0
     for k in range(40):     # Comes closer at first (confirmed), then stays at 35 cm from the car (a line's end in a curve).

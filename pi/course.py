@@ -43,6 +43,13 @@ def _check_config():
                         ("PERSON_MIN_STOP", PERSON_MIN_STOP), ("PERSON_MAX_WAIT", PERSON_MAX_WAIT or 0)):
         if value < 0:
             raise ValueError(f"{name} must be 0 or more seconds")
+    if isinstance(SPEED, bool) or not isinstance(SPEED, (int, float)) or not 0 < SPEED <= 1:
+        raise ValueError(f"SPEED must be more than 0 and at most 1 ({SPEED})")
+    if globals().get("LANE_POINTS", "bands") not in ("bands", "pairs"):
+        raise ValueError(f'LANE_POINTS must be "bands" or "pairs"{_hint(LANE_POINTS, ("bands", "pairs"))}')
+    for name in [n for n in globals() if n.endswith("_ON")] + ["JUNCTION_TRACK_ASSIST", "PERSON_IN_LANE", "PERSON_ANY"]:
+        if name in globals() and not isinstance(globals()[name], bool):
+            raise ValueError(f"{name} must be True or False ({globals()[name]!r})")
 
 
 _check_config()

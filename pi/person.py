@@ -21,6 +21,7 @@ its colors are compared (NEAR_COLOR), and only something far bigger than a figur
 
 Saved to person.json on the Pi. `aicar push` does not overwrite it.
 """
+import time
 import shutil
 import threading
 from pathlib import Path
@@ -31,7 +32,17 @@ import numpy as np
 from safe_io import read_json, write_json
 
 PERSON_FILE = Path(__file__).with_name("person.json")
-PHOTO_DIR = "person_photos"     # Beside person.json: the picture of each registered view.
+PHOTO_DIR = "person_photos"     # Beside person.json: the picture of each registered view (person.json names its folder).
+
+
+def photo_dir(path=None):
+    """The photo folder person.json names (older files: PHOTO_DIR), beside it."""
+    path = Path(path or PERSON_FILE)
+    try:
+        name = read_json(path).get("photos", PHOTO_DIR)
+    except (OSError, ValueError, AttributeError):
+        name = PHOTO_DIR
+    return path.with_name(name)
 EMBED_MODEL = Path(__file__).with_name("mobilenet_v3_small.tflite")
 
 HUE_BINS = 18           # Colored pixels: this many hue steps. Brightness and saturation are compared separately (LAB_*), so no bin edge falls inside a lighting change.
@@ -776,23 +787,23 @@ class PersonDetector:
 
     # --- Saved File ---
     def save(self, path=PERSON_FILE):
-        # The new photos go into a folder of their own first and replace the old one in one rename, right before the
-        # file that names them: power lost on the way leaves the old photos with the old file, or the new with the new.
-        folder = Path(path).with_name(PHOTO_DIR)
-        new, old = folder.with_name(PHOTO_DIR + ".new"), folder.with_name(PHOTO_DIR + ".old")
-        shutil.rmtree(new, ignore_errors=True)
-        new.mkdir()
+        # The photos go into a new folder of their own, which person.json then names (one write that is whole or not
+        # there): power lost at any point leaves the old file with its own photos, or the new file with its own. The
+        # other photo folders are removed only after that.
+        base = Path(path).with_name(PHOTO_DIR)
+        folder = base.with_name(f"{PHOTO_DIR}-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10**9:09d}")
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
         for i, (view, photo) in enumerate(zip(self.views, self.photos)):
             view.pop("photo", None)
             if photo is not None and photo.size:
                 view["photo"] = f"{i:03d}.jpg"
-                cv2.imwrite(str(new / view["photo"]), photo, [cv2.IMWRITE_JPEG_QUALITY, 100, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
-        shutil.rmtree(old, ignore_errors=True)
-        if folder.exists():
-            folder.rename(old)
-        new.rename(folder)
-        write_json(path, {"rule": RULE, "match": self.match, "shape": self.shape, "views": self.views, "background": self.background.tolist()})
-        shutil.rmtree(old, ignore_errors=True)
+                cv2.imwrite(str(folder / view["photo"]), photo, [cv2.IMWRITE_JPEG_QUALITY, 100, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
+        write_json(path, {"rule": RULE, "match": self.match, "shape": self.shape, "views": self.views, "background": self.background.tolist(),
+                          "photos": folder.name})
+        for other in base.parent.glob(PHOTO_DIR + "*"):
+            if other.is_dir() and other != folder:
+                shutil.rmtree(other, ignore_errors=True)
 
     @classmethod
     def load(cls, horizon, path=PERSON_FILE):
@@ -808,7 +819,8 @@ class PersonDetector:
             det.background = np.array(data["background"], dtype=np.float64)
             if not det.views or det.background.shape != (N_BINS,):
                 return None
-            det.photos = [cv2.imread(str(Path(path).with_name(PHOTO_DIR) / v["photo"])) if v.get("photo") else None for v in det.views]
+            folder = Path(path).with_name(data.get("photos", PHOTO_DIR))     # Named in the file (older files: PHOTO_DIR).
+            det.photos = [cv2.imread(str(folder / v["photo"])) if v.get("photo") else None for v in det.views]
         except (OSError, ValueError, KeyError):
             return None
         det.fit()

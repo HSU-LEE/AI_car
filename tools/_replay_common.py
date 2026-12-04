@@ -69,8 +69,9 @@ def setup(run, code, lane_model, sets=None):
             setattr(lf, key, new)
         lf.LANE_MODEL = lane_model
         rows = list(csv.DictReader(open(run / "log.csv")))
-        driver = lf.Driver(course_list, base_speed=saved.get("base_speed") or lf.BASE_SPEED,
-                           person=lf.load_person(run / lf.PERSON_FILE.name))
+        obs = lf.ReplayObstacle() if rows and rows[0].get("obs", "") != "" else None
+        driver = lf.Driver(course_list, start=int(saved.get("start") or 1), base_speed=saved.get("base_speed") or lf.BASE_SPEED,
+                           obstacle=obs, person=lf.load_person(run / lf.PERSON_FILE.name))
     return lf, rows, driver
 
 
@@ -83,6 +84,8 @@ def frames(run, rows, driver):
             continue
         if row.get("status") != "WAIT ENTER":
             driver.course.press_enter()
+        if hasattr(driver.obs, "set_from"):     # The distance sensor as recorded (start_gate waits as the drive did).
+            driver.obs.set_from(row)
         yield row, frame, float(row["t"])
 
 

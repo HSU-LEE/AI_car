@@ -10,8 +10,8 @@ Wiring (TB6612FNG channel A):
 
 Usage:
   python car.py center          Center the servo.
-  python car.py steer 20        Steer for 1s, then recenter (-35..35, negative = left).
-                                Wheels should turn right. If they turn left, set STEER_INVERT = True.
+  python car.py steer 20        Steer for 1s, then recenter (-26..26 = STEER_LIMIT, negative = left).
+                                Wheels should turn right. If they turn left, flip STEER_INVERT.
   python car.py drive 0.4 2     Drive at speed -1..1 (negative = reverse) for 2 seconds.
   python car.py test            Steer, then forward and reverse.
   python car.py trim -4.2       Shift the saved center trim by -4.2 degrees.

@@ -40,7 +40,7 @@ import numpy as np
 from car import STEER_LIMIT
 from course import COURSE, RED_BACK_ON, PERSON_AT, PERSON_MAX_WAIT, PERSON_MIN_STOP, PERSON_ON, PERSON_RESUME_DELAY, PERSON_X
 import course as _course
-from person import AnyFigure, PERSON_FILE, PHOTO_DIR, PersonDetector, PersonWatch, figure_box
+from person import AnyFigure, PERSON_FILE, PersonDetector, PersonWatch, figure_box, photo_dir as person_photo_dir
 import landmarks
 from overlay import Canvas, as_draw
 from safe_io import read_json, write_json
@@ -227,7 +227,6 @@ LANEEND_MAX_CM = 28.0   # v1 only: the farthest it was read and confirmed with t
 END_JUMP_SHARE = 0.06       # The ruler's jump limits (-6..+3 cm) widen by this share of the distance read (2-3 px far off).
 LANEEND_MAX_CM_V2 = 45.0    # v2: the junction is tracked from far off (up to the ROI top, view_far_cm(): about 80 cm now), so
                             # cm= up to this works.
-STOP_JUNCTION_CM = 30.0     # go_to() stopped: a junction whose near edge is this close is the one it stopped at (used).
 STOP_SLIDE_SEC = 0.18   # cm= before a stop: the car slides about this long at its speed after the motor stops (measured 3.4 cm
                         # at 18.7 cm/s), so the action ends that much earlier and the car comes to rest at cm=.
 LANEEND_LINE_GAP = 20.0 # When no line end is found, it is taken this far before the line across (cm), unless the two were seen together and
@@ -316,7 +315,7 @@ LIGHT_NEAR = 4          # wait_green: green must lie within (red lamp size times
                         # That allows the gap between lamps on the same light and ignores green objects elsewhere.
 
 LENS_POSITION = 6.67    # Manual focus in diopters (1/distance in m). 6.67 is about 15 cm, the near floor where the lane and its ends are read. Always this value: a lens_position in vision.json is ignored. None means autofocus.
-                        # calibrate.py measures sharpness over the lane region and saves it in vision.json.
+                        # (calibrate.py --focus-only can measure the sharpest place; nothing saves it.)
 LUX_WARN_RATIO = 1.6    # Warn at the start when the room is this many times brighter or darker than at calibration (vision.json camera_lock Lux).
 CAMERA_LOCK = None      # Locked exposure, gain, and white balance {"ExposureTime": us, "AnalogueGain": x, "ColourGains": [r, b]}.
                         # None leaves the camera automatic. calibrate.py measures the venue lighting and saves it in vision.json.
@@ -981,7 +980,9 @@ class LaneDetector:
         walk_line. A changed mask (a new frame, or the same frame's mask edited) makes them again.
         cv2.integral sums down the rows as well; the difference of two rows of it is that row alone (the same integers as a
         cumsum along the row, about 10x faster)."""
-        key = (id(self.mask), self.mask.__array_interface__["data"][0], int(self.mask.sum()) if self.mask is not None else 0)
+        # (The detection's own count is in it: a later frame's mask can reuse a freed one's memory and even its sum.)
+        key = (getattr(self, "_det_seq", 0), id(self.mask), self.mask.__array_interface__["data"][0],
+               int(self.mask.sum()) if self.mask is not None else 0)
         if getattr(self, "_row_key", None) != key:
             self._row_sums = np.diff(cv2.integral(mask.view(np.uint8)), axis=0)
             self._row_xsums = None      # Made by walk_line only if it is needed this frame.
@@ -1714,6 +1715,7 @@ class LaneDetector:
         draw=False skips the debug drawing. Detection is unchanged, and the debug image is None, which is faster when the view is not being sent.
         """
         self._sharp_cache = {}      # This frame's gray and edge pictures, shared by every blob_sharpness() call inside it.
+        self._det_seq = getattr(self, "_det_seq", 0) + 1       # This detection's number (frame_row_sums' cache).
         self._last_gray = None      # Only a gray made in this detection may be reused after it (a new frame can reuse memory).
         self.band_line = None
         try:
@@ -2610,6 +2612,7 @@ class CourseRunner:
         self.count = 0          # nth=: how many of this action's until events have passed so far.
         if getattr(self, "jw", None) is not None:
             self.jw.fired = None
+            self.jw.tracker.protect = set()
             # cross(): straight over the junction the last action ended on. Besides finding the lane again, it ends once
             # the car front is past the junction's far side by a lane width (the lane may not show at once over there).
             st = self.step()
@@ -3068,13 +3071,16 @@ class CourseRunner:
                 self.jw.use(self.jw.fired)      # Ended on it: a later action must not end on the same junction.
                 self.jw_ended = True
             if self.sw is not None and step["until"] == "_stop" and self.stop_name:
+                lock = self.sw.locks.get(self.stop_name)
+                shape = next((t for t in self.sw.tracker.tracks if t.id == lock), None)
                 self.sw.use(self.stop_name)     # Stopped by it: a later go_to() goes on to the next one.
-                # The junction the car stopped at (a stop point is usually one of its shapes) is used too, so a go() right
-                # after it goes on to the next junction instead of ending here again.
-                if self.jw is not None:
-                    j = self.jw.candidate()
-                    if j is not None and j.z_near <= STOP_JUNCTION_CM:
-                        self.jw.use(j)
+                # The junction that shape belongs to (its lane end or line across is where the shape is) is used too, so a
+                # go() right after it goes on to the next junction instead of ending here again.
+                if self.jw is not None and shape is not None:
+                    for j in self.jw.tracker.junctions(self.jw.used_ids):
+                        if j.real and min(abs(j.z_near - shape.z), abs((j.z_cross if j.z_cross is not None else 1e9) - shape.z)) <= junction_v2.GROUP_CM:
+                            self.jw.use(j)
+                            break
             if step["until"] == "junction" and (self.run_out or self.count >= (step.get("nth") or 1)):
                 self.junc_used = True       # Ended on the line: it is still in front of (or under) the car.
             elif step["do"] in ("follow", "straight", "left", "right"):
@@ -3198,6 +3204,15 @@ def speed_for(angle, base):
     return base - (base - MIN_SPEED) * ratio
 
 
+class ReplayObstacle:
+    """The distance sensor in a replay: what the recording's obs column says for each frame (Recorder)."""
+    near = False
+
+    def set_from(self, row):
+        v = (row or {}).get("obs")
+        self.near = v == "1"
+
+
 class Recorder:
     # Settings a replay needs, besides the calibration and the course.
     """Save raw frames and a log under runs/<time>/. Replay them on a Mac with replay.py.
@@ -3205,13 +3220,14 @@ class Recorder:
     JPEGs are written on a separate thread so the drive loop does not wait. close() finishes whatever is left.
     """
 
-    def __init__(self, base_speed=None, settings=()):
+    def __init__(self, base_speed=None, settings=(), start=1):
         self.dir = Path(__file__).with_name("runs") / time.strftime("%Y%m%d-%H%M%S")
         self.dir.mkdir(parents=True)
         if PERSON_ON and PERSON_FILE.exists():      # Replaying this run later needs the figure registered on the day.
             shutil.copy(PERSON_FILE, self.dir / PERSON_FILE.name)
-            if PERSON_FILE.with_name(PHOTO_DIR).is_dir():
-                shutil.copytree(PERSON_FILE.with_name(PHOTO_DIR), self.dir / PHOTO_DIR)
+            photos = person_photo_dir()
+            if photos.is_dir():
+                shutil.copytree(photos, self.dir / photos.name)
         if VISION_FILE.exists():                    # And the calibration of the day: the Mac has none of its own.
             shutil.copy(VISION_FILE, self.dir / VISION_FILE.name)
         for f in LANDMARK_FILES:        # And the registered light, crosswalk, lines and stop points.
@@ -3219,9 +3235,12 @@ class Recorder:
                 shutil.copy(f, self.dir / f.name)
         shutil.copy(Path(__file__).with_name("course.py"), self.dir / "course.py")      # And the course as it was.
         (self.dir / "run.json").write_text(json.dumps({
-            "base_speed": base_speed, "set": list(settings), "lane_follow_md5": hashlib.md5(Path(__file__).read_bytes()).hexdigest()}))
+            "base_speed": base_speed, "set": list(settings), "start": start,     # (replay starts where the drive did)
+            "lane_follow_md5": hashlib.md5(Path(__file__).read_bytes()).hexdigest()}))
         self.log = open(self.dir / "log.csv", "w")
-        self.log.write("frame,t,offset,heading,junction,steer,speed,step,status,cmd\n")
+        # t: the course clock (a button pause left out, as the drive counted it). obs: the distance sensor (1 something
+        # in front, 0 clear, empty: no sensor), so a replay waits at start_gate() as the drive did.
+        self.log.write("frame,t,offset,heading,junction,steer,speed,step,status,cmd,obs\n")
         self.n = 0
         self.queue = queue.Queue(maxsize=300)   # If saving falls behind (about 5 seconds), the loop waits briefly. Frames are not dropped.
         self.writer = threading.Thread(target=self._save_frames, daemon=True)
@@ -3233,12 +3252,14 @@ class Recorder:
             path, frame = item
             cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
 
-    def write(self, frame, t, det, junction, steer, speed, course, now, cmd=0.0):
+    def write(self, frame, t, det, junction, steer, speed, course, now, cmd=0.0, obstacle=None):
         self.queue.put((str(self.dir / f"{self.n:05d}.jpg"), frame))
         off, head = det if det else ("", "")
         self.log.write(f"{self.n},{t:.3f},{off},{head},{int(junction)},{steer:.2f},{speed:.2f},"
-                       f"{course.idx},{course.status(now)},{cmd:.2f}\n")
+                       f"{course.idx},{course.status(now)},{cmd:.2f},{'' if obstacle is None else int(bool(obstacle))}\n")
         self.n += 1
+        if self.n % 100 == 0:
+            self.log.flush()        # Power lost mid-drive: the rows so far are on the card, whole.
 
     def close(self):
         self.queue.put(None)
@@ -3378,6 +3399,7 @@ class Driver:
             self.detect.use_xwalk2 = any(st.get("until") in ("_crosswalk", "_crossed") for st in self.course.course)
         self.base_speed = base_speed
         self.obs = obstacle
+        self.motor_on = True        # main sets False without --drive (steering only).
         if person is not None:
             person.place = self.detect.in_lane if PERSON_IN_LANE else None
         self.person = None if person is None else PersonWatch(   # person is a PersonDetector. None drives without looking for the figure.
@@ -3386,7 +3408,7 @@ class Driver:
         # Driving (person_thread): the traffic light shown on the page while not waiting for green is read in the background.
         self.view_worker = Background(self.traffic_view) if person_thread else None
         self.ends = EndWatch()      # Measurement only: where each to_junction / to_end really ended.
-        self.odo = Odometer(MOTOR_CM_PER_CMD)       # Distance driven, for the junction tracker (v2).
+        self.odo = Odometer(MOTOR_CM_PER_CMD, STOP_SLIDE_SEC)       # Distance driven, for the junction tracker (v2).
         self.last_cmd = 0.0
         self.lost_since = None      # Time the lane was lost.
         self.yaw, self.yaw_idx = YawMeter(), -1     # Turn angle from the camera, reset at each turn action.
@@ -3471,9 +3493,11 @@ class Driver:
                 print(f"\n[back-up done] {'lane found again' if found else 'not found'} ({elapsed:.1f}s)")
                 # Reversing is counted only roughly (it needs more command than driving forward): shapes tracked before it
                 # would come back at the wrong distance and stand in for the real ones. They are read afresh.
+                # (The junction this action already counted is kept: its end is what the action stops by.)
+                keep = set(course.jw.fired.ids) if course.jw is not None and course.jw.fired is not None else set()
                 for w in (course.jw, course.sw):
                     if w is not None:
-                        w.tracker.tracks = []
+                        w.tracker.tracks = [t for t in w.tracker.tracks if t.id in keep and w is course.jw]
                 self.back = None
                 return steer
             back["used_at"] = sum(1 for t_end, _ in back["plan"] if t_end <= elapsed)
@@ -3883,7 +3907,9 @@ class Driver:
         detect.now = now
         detect.need_bend = self.needs_bend(now)
         detect.assist_turn = course.turning(now)   # The junction check does not trust the tracked lane mid turn: it is the old one.
-        detect.moving = self.speed > 0 and abs(steering.angle) < GLARE_STEER_MAX     # Driving forward: the motion test for reflections can run.
+        # Driving forward: the motion test for reflections can run. Not with the motor off (steering only, the car held or
+        # pushed by hand): a still car would see every short piece of tape as a still reflection.
+        detect.moving = self.motor_on and self.speed > 0 and abs(steering.angle) < GLARE_STEER_MAX
         det, junction, dbg = detect(frame, course.lane_side(now), draw=show)     # Skip drawing when the view is not being sent.
         step = course.step()
         detect.far_y = None
@@ -3901,7 +3927,8 @@ class Driver:
                 self.odo.correct(watch.tracker.ratio)      # Last frame's lines: the real distance (read once, then gone).
             if watch is not None:
                 watch.tracker.ratio = None
-            cmd = 0.0 if course.paused else self.last_cmd      # Standing for the LEGO figure: not driving.
+            # Standing for the LEGO figure, or the motor off (steering only): not driving.
+            cmd = 0.0 if course.paused or not self.motor_on else self.last_cmd
             # A speed measured on a line is for the command it was measured at: scaled to this one (slow= changes it).
             # Only the junction's own lane end gives a speed worth blending in (a line across, a curve or a stripe can read
             # 3-10 cm/s), and only a reading above END_MIN_SPEED.
@@ -4367,10 +4394,11 @@ def main():
             cam = LatestFrames(cam)
         person_det = load_person()
         driver = Driver(COURSE, args.start, args.speed, obs, person_det, person_thread=PERSON_THREAD)
+        driver.motor_on = args.drive
         pauses = any(s["until"] == "enter" for s in driver.course.course)
         # Only a course with next() sends keys to the program, so other drives keep the page's own keys.
         stream = None if args.no_stream else Stream(args.port, "AICAR drive", "Enter next step (next)" if pauses else None)
-        rec = Recorder(args.speed, args.set) if args.record else None
+        rec = Recorder(args.speed, args.set, args.start) if args.record else None
     except SystemExit as e:
         refuse(str(e))
     except (ValueError, OSError, RuntimeError) as e:    # A bad course value, the camera or the motor not there: say why, release the rest.
@@ -4448,6 +4476,7 @@ def main():
                     if act == "start" and driver_used:      # A fresh run of the course from the first step.
                         old = driver
                         driver = Driver(COURSE, args.start, args.speed, obs, person_det, person_thread=PERSON_THREAD)
+                        driver.motor_on = args.drive
                         # The earlier laps' ends and stop-point rows stay in this drive's ends.csv / stops.csv.
                         if hasattr(old, "ends") and hasattr(driver, "ends"):
                             driver.ends.rows = old.ends.rows + driver.ends.rows
@@ -4494,6 +4523,7 @@ def main():
                     dnow = paused_at - paused_total
                     if show:
                         try:
+                            driver.detect.now, driver.detect.moving = dnow, False      # Standing: no motion test, the clock as is.
                             _, _, dbg = driver.detect(frame, driver.course.lane_side(dnow), draw=True)
                             stream.update(driver.view(dbg, dnow, fps, web=True))
                         except Exception as e:
@@ -4548,7 +4578,8 @@ def main():
             prev_now = now
 
             if rec:
-                rec.write(frame, now - t_start, det, junction, steering.angle, speed, course, dnow, cmd)
+                rec.write(frame, dnow - t_start, det, junction, steering.angle, speed, course, dnow, cmd,
+                          driver.obs.near if driver.obs else None)
             if box:
                 box.write(now - t_start, driver, cmd, dnow)
             frames += 1

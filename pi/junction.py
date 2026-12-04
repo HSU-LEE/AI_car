@@ -50,8 +50,7 @@ EVENT_NEAR_CM = 17.0    # Without cm= and at=: a junction counts when its near e
                         # counted it with the old camera view).
 EVENT_LEAD_CM = 25.0    # With cm=: it counts this much before the target, so the ruler measures the last part.
 BEHIND_CM = -15.0       # A junction whose near edge is past the car front by more than this is behind it.
-RESUME_FROM, RESUME_TO = 2.0, 12.0  # A line starts again this far (cm) past the side road (ROAD_CM past the end),
-RESUME_SHARE = 0.4      # on at least this share of those rows, near where the line would run on.
+RESUME_TO = 12.0        # The line starting again past a side road is looked for this far past the widest road too.
 RESUME_RUN_CM = 5       # A line starting again past a side road of any width: paint where it would run, this many cm in a row,
 RESUME_EMPTY_CM = 9.0   # after at least this much road with no paint there (roads are 10 cm and wider; a dashed line's gaps
 RESUME_NOISE = 0.2      # and tape breaks are shorter). That stretch may have this share of noise.
@@ -281,6 +280,7 @@ class JunctionTracker:
     def __init__(self, near_view=4.0, far_view=60.0):
         self.tracks, self.next_id, self.s = [], 1, None
         self.ratio = None       # This frame: real cm per raw cm (the motor command's), from the tracks coming closer, or None.
+        self.protect = set()    # Track ids never dropped by votes: the junction an action counted (it ends by them).
         self.raw = None
         self.near_view, self.far_view = near_view, far_view     # Distances (from the car front) the camera can read.
 
@@ -334,7 +334,7 @@ class JunctionTracker:
         for t in self.tracks:
             in_view = self.near_view <= t.z <= self.far_view
             lost = t in free and in_view and s - t.seen_s > LOSE_CM
-            if t.z < GONE_CM or (not t.confirmed and (lost or t.agree < -2)) or t.agree < CONFIRMED_DROP:
+            if t.z < GONE_CM or (not t.confirmed and (lost or t.agree < -2)) or (t.agree < CONFIRMED_DROP and t.id not in self.protect):
                 continue
             keep.append(t)
         self.tracks = keep
@@ -354,8 +354,10 @@ class JunctionTracker:
                 # The same junction: ends close together; the other line's end of one approached at an angle; or the
                 # outer line of an L, which ends right at the line across, a road's width past the inner one.
                 at_line = any(0 <= c.z - t.z <= GROUP_CM and c.z - first >= CROSS_GAP[0] for c in crosses)
-                # (Not across a line starting again: a + or a side road ends there, and the next junction's line begins.)
-                if (t.z - g[-1].z <= GROUP_CM or (other_side and not resumed and t.z - first <= ANGLE_CM)
+                # The two ends of one junction approached at an angle merge whatever they do past it (a +'s both start
+                # again). An L's outer end at the line across does not join across a line that starts again: that is a
+                # + or a side road, and the line across past it is the next junction's.
+                if (t.z - g[-1].z <= GROUP_CM or (other_side and t.z - first <= ANGLE_CM)
                         or (other_side and not resumed and at_line and t.z - first <= CROSS_GAP[1])):
                     g.append(t)
                     continue
@@ -419,6 +421,7 @@ class JunctionWatch:
             if self.fired is None or self.fired.id != j.id:
                 self.log.append((j.type, round(j.z_near, 1), round(self.s or 0.0, 1)))
             self.fired = j
+            self.tracker.protect = set(j.ids)
             return j
         return None
 

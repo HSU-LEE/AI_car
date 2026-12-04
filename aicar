@@ -15,9 +15,12 @@ STREAM_PORT=8000
 mkdir -p "$STATE" "$RUNS" "$SNAPS"
 
 SSH_OPTS=(-o ConnectTimeout=4 -o ControlMaster=auto -o "ControlPath=$STATE/cm-%r@%h" -o ControlPersist=120
-          -o ServerAliveInterval=2 -o ServerAliveCountMax=3)   # Notice a dropped link within 6 seconds.
+          -o ServerAliveInterval=2 -o ServerAliveCountMax=3   # Notice a dropped link within 6 seconds.
+          # The car's key under one name, in aicar's own file, whatever address it has: kept the first time, refused if
+          # it ever changes (a re-imaged Pi: ssh-keygen -R aicar-car -f ~/.aicar/known_hosts ... see the message).
+          -o HostKeyAlias=aicar-car -o "UserKnownHostsFile=$STATE/known_hosts" -o StrictHostKeyChecking=accept-new)
 # Upload code only. Leave Pi-local config (json), recordings, the venv, and models alone.
-SYNC_EXCLUDES=(--exclude venv/ --exclude runs/ --exclude models/ --exclude __pycache__/ --exclude '*.json' --exclude person_photos/ --exclude '*.bak' --exclude '*.tmp' --exclude '*.csv' --exclude logs/
+SYNC_EXCLUDES=(--exclude venv/ --exclude runs/ --exclude models/ --exclude __pycache__/ --exclude '*.json' --exclude 'person_photos*' --exclude '*.bak' --exclude '*.tmp' --exclude '*.csv' --exclude logs/
                --exclude '.lgd-*' --exclude '*.jpg' --exclude '*.mp4' --exclude drive.log --exclude drive.pid)
 
 red() { printf '\033[31m%s\033[0m\n' "$*"; }
@@ -28,8 +31,10 @@ die() { red "$*"; exit 1; }
 # --- Find the Pi ---
 is_aicar() {
     nc -z -G 1 "$1" 22 2>/dev/null &&
-        [ "$(ssh "${SSH_OPTS[@]}" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "pi@$1" hostname 2>/dev/null)" = "aicar" ]
-    # (accept-new: a Pi on a new address, after wifi-add, is found. A changed key at a known address is still refused.)
+        [ "$(ssh -o BatchMode=yes -o ConnectTimeout=4 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                 -o ControlPath=none -o LogLevel=ERROR "pi@$1" hostname 2>/dev/null)" = "aicar" ]
+    # (The probe stores no key: other ssh devices on the network are only asked their name. The car's key is kept by
+    # the first real connection, under aicar-car, in SSH_OPTS.)
 }
 
 find_host() {
@@ -40,7 +45,7 @@ find_host() {
     done
     local ip prefix iface
     # This network: the interface of the default route (Wi-Fi is not always en0), else en0 / en1.
-    for iface in $(route -n get default 2>/dev/null | awk '/interface:/ {print $2}') en0 en1; do
+    for iface in $(route -n get default 2>/dev/null | awk '/interface:/ && $2 ~ /^en/ {print $2}') en0 en1; do     # (not a VPN's utun)
         ip=$(ipconfig getifaddr "$iface" 2>/dev/null) && break
     done
     [ -n "${ip:-}" ] || return 1
@@ -54,7 +59,10 @@ find_host() {
 HOST=""
 host() {
     [ -n "$HOST" ] && return
-    HOST=$(find_host) || die "Cannot find the Pi. Check its power and the Mac Wi-Fi (home Wi-Fi or the car hotspot). After the Pi was set up again (new SD card): ssh-keygen -R <its address>"
+    HOST=$(find_host) || die "Cannot find the Pi. Check its power and the Mac Wi-Fi (home Wi-Fi or the car hotspot)."
+    # A found car whose key changed (a new SD card) is refused by every real connection: say how to accept the new one.
+    ssh "${SSH_OPTS[@]}" -o BatchMode=yes "pi@$HOST" true 2>/dev/null ||
+        die "The car answered but the connection was refused: the link dropped, or its ssh key changed (a new SD card). For a new card: ssh-keygen -R aicar-car -f $STATE/known_hosts"
 }
 run() { host; ssh "${SSH_OPTS[@]}" "pi@$HOST" "$@"; }            # Command that only needs output.
 run_tty() { host; ssh "${SSH_OPTS[@]}" -t "pi@$HOST" "$@"; }     # Command that needs a keyboard or Ctrl+C.
@@ -95,7 +103,7 @@ cmd_push() {
                                          $1 ~ /^<f/ {print "  updated: " $2; n++}
                                          END {if (!n) print "  no changes"}'
     [ "${PIPESTATUS[0]}" = 0 ] || { red "Pi code update failed (check the connection). Driving does not start." >&2; exit 1; }
-    save_sums
+    save_sums || local_sums > "$STATE/last_push"     # The link dropped after the copy: the Pi now has the Mac's files.
     green "Pi code updated ($HOST)"
 }
 
@@ -103,7 +111,11 @@ save_sums() {
     # The Pi's checksums after a push or pull, kept only when they came through whole: an empty record (a dropped link)
     # would make every later push see every file as edited on the Pi.
     local tmp="$STATE/last_push.tmp"
-    if remote_sums > "$tmp" && [ -s "$tmp" ]; then mv "$tmp" "$STATE/last_push"; else rm -f "$tmp"; fi
+    if remote_sums > "$tmp" && [ -s "$tmp" ]; then mv "$tmp" "$STATE/last_push"; else rm -f "$tmp"; return 1; fi
+}
+
+local_sums() {      # The Mac's code files as md5sum prints them (after a push the Pi has exactly these).
+    (cd "$CODE" && for f in *.py; do printf '%s  %s\n' "$(md5 -q "$f")" "$f"; done)
 }
 
 cmd_pull_code() {
@@ -111,7 +123,8 @@ cmd_pull_code() {
     # Only the files edited on the Pi since the last push come over: the Mac's own edits in other files stay.
     local list="$STATE/pull_list" changed
     if [ -s "$STATE/last_push" ]; then
-        changed=$(diff <(sort "$STATE/last_push") <(remote_sums | sort) | awk '/^>/ {print $3}')
+        local now; now=$(remote_sums) && [ -n "$now" ] || die "Reading the Pi's code failed (check the connection)"
+        changed=$(diff <(sort "$STATE/last_push") <(echo "$now" | sort) | awk '/^>/ {print $3}')
         [ -n "$changed" ] || { echo "  no changes on the Pi"; return 0; }
         printf '%s\n' $changed > "$list"
         rsync -a --itemize-changes --files-from="$list" -e "ssh ${SSH_OPTS[*]}" \
@@ -474,7 +487,9 @@ cmd_calibrate() {
 # --- Driving ---
 cmd_stop() {
     run "bash ~/$REMOTE/stop_all.sh"
-    [ $? != 255 ] || die "The stop did not reach the Pi (connection lost). Try again, or switch the car off."
+    local rc=$?
+    [ $rc != 255 ] || die "The stop did not reach the Pi (connection lost). Try again, or switch the car off."
+    return $rc
 }
 
 # Shell test, run on the Pi, for whether autonomous driving is already going. Sets $p to the pid.
@@ -643,9 +658,9 @@ AICAR commands  (in a Mac terminal: aicar <command>)
 
 [settings]
   config                 show the current settings (calibration, lines, main driving values)
-  calibrate [--dry]      automatic calibration on the arena (car in the middle of a straight lane): track color, focus, light,
+  calibrate [--dry]      automatic calibration on the arena (car in the middle of a straight lane): track color, light,
                          lane width / vanishing point, camera center, then saved. --dry only measures
-  calibrate --end 10     stop distance: the car in its lane with the lane line ending 10 cm (tape) ahead of the car front.
+  calibrate --end 25     stop distance: the car in its lane with the lane line ending 25 cm (tape) ahead of the car front.
                          Compares what cm= reads with the tape and saves the correction. --dry only compares
   gap-probe [sec]        lane gap check (no motor): push the car by hand toward a gap; logs where it was found per frame and why not
   focus                  only measure the sharpest focus (car on the track). Not saved; driving stays at about 15 cm
@@ -704,7 +719,7 @@ case "$cmd" in
     drive-keys)  not_driving; [ -z "${1:-}" ] || is_num "$1" 0 1 || die "Usage: aicar drive-keys [max speed 0 to 1]"
                  cmd_push && run_tty "$(in_dir "$PY drive_keys.py ${1:+--max-speed $1}")" ;;
     center)      not_driving; run_tty "$(in_dir "$PY car.py center")" ;;
-    steer)       is_num "${1:-}" -90 90 || die "Usage: aicar steer <angle -90 to 90>"
+    steer)       is_num "${1:-}" -26 26 || die "Usage: aicar steer <angle -26 to 26>"
                  not_driving; run_tty "$(in_dir "$PY car.py steer $1")" ;;
     drive)       # An empty or wrong speed must never reach the Pi: "car.py drive  1" would read the seconds as full speed.
                  is_num "${1:-}" -1 1 || die "Usage: aicar drive <speed -1 to 1> [seconds 0 to 10]"

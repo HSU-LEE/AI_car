@@ -16,8 +16,8 @@ SCALE_RATE = 0.1        # How far it moves toward each frame's reading (an avera
 
 
 class Odometer:
-    def __init__(self, cm_per_cmd=CM_PER_CMD):
-        self.cm_per_cmd = cm_per_cmd
+    def __init__(self, cm_per_cmd=CM_PER_CMD, slide_sec=SLIDE_SEC):
+        self.cm_per_cmd, self.slide_sec = cm_per_cmd, slide_sec     # (lane_follow passes its own: one setting for both)
         self.s = 0.0            # Distance driven since the start, in cm (reversing takes it back).
         self.ds = 0.0           # This frame's part of it.
         self.speed = 0.0        # cm/s used this frame.
@@ -36,10 +36,10 @@ class Odometer:
         if measured is not None and measured >= MIN_MEASURED and cmd > 0:
             speed = (1 - MEASURED_WEIGHT) * speed + MEASURED_WEIGHT * measured
         if cmd == 0 and self.speed > 0 and self.coast_left <= 0:      # Just stopped: the slide begins.
-            self.coast_v, self.coast_left = self.speed, 2 * SLIDE_SEC
+            self.coast_v, self.coast_left = self.speed, 2 * self.slide_sec
         slide = 0.0
         if cmd == 0 and self.coast_left > 0:       # Slowing evenly to 0 over 2 x SLIDE_SEC: speed x SLIDE_SEC in all.
-            total = 2 * SLIDE_SEC
+            total = 2 * self.slide_sec
             used = min(dt, self.coast_left)
             v0 = self.coast_v * self.coast_left / total
             v1 = self.coast_v * (self.coast_left - used) / total

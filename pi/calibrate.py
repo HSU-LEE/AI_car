@@ -3,7 +3,7 @@
   python calibrate.py           measure, then save to vision.json (the previous file is kept as vision.json.bak)
   python calibrate.py --dry     measure only, do not save
   python calibrate.py --focus-only   only measure where focus would be sharpest. Saves nothing: focus stays at lf.LENS_POSITION
-  python calibrate.py --end 10       stop-distance check: the car stands in its lane with the lane's line ending 10 cm ahead of the
+  python calibrate.py --end 25       stop-distance check: the car stands in its lane with the lane's line ending 25 cm ahead of the
                                      car front (tape measure). Reads the line end with the camera, compares it with the distance that
                                      go(cm=) would show now, and saves the correction (laneend_offset_cm) if the readings agree. --dry: compare only
 
@@ -59,8 +59,11 @@ def detect_track_color(frames):
         bright.append(float(np.mean(g > thr)))
         gaps.append(float(hi.mean() - lo.mean()) if hi.size and lo.size else 0.0)
     if float(np.median(gaps)) < COLOR_MIN_GAP:
-        return None, med        # No line in view (one even floor, or floor and glare): nothing can be said.
-    return ("black" if float(np.median(bright)) > 0.5 else "white"), med
+        return None, med        # No line in view (one even floor): nothing can be said.
+    share = float(np.median(bright))
+    if share < 0.5 and float(np.median([np.mean(g >= CLIP_LEVEL) for g in grays])) >= 0.5 * share:
+        return None, med        # The bright few are mostly blown out: glare on a light floor, not white lines.
+    return ("black" if share > 0.5 else "white"), med
 
 
 COLOR_MIN_GAP = 40      # Gray levels between the lines and the floor for the track colour to be judged at all.
@@ -322,6 +325,7 @@ def annotate(dbg, lines):
 
 
 END_FRAMES = 30         # --end: frames read.
+END_RANGE = (15.0, 45.0)    # --end: placements the camera can read (a lane end is read from about 16 cm, the view reaches ~80).
 END_MIN_SEEN = 0.6      # --end: share of them that must find the line end.
 END_MAX_SPREAD = 1.5    # --end: the readings may spread this much (cm, middle 80%), or the car or the light is not steady.
 END_MAX_CHANGE = 10.0   # --end: a correction this far from the current one is a wrong placement or a wrong line, not saved.
@@ -387,8 +391,9 @@ def main():
     ap.add_argument("--end", type=float, metavar="CM", help="stop-distance check with the lane's line end CM ahead of the car front")
     args = ap.parse_args()
     if args.end is not None:
-        if not 3 <= args.end <= 28:
-            ap.error("--end: 3 to 28 cm (the line end must be in view)")
+        if not END_RANGE[0] <= args.end <= END_RANGE[1]:
+            ap.error(f"--end: {END_RANGE[0]:g} to {END_RANGE[1]:g} cm (the line end must be in view; the camera reads it from "
+                     f"about 16 cm ahead of the car front, so 25 is a good place)")
         calibrate_end(args.end, args.dry)
         return
     from libcamera import controls
