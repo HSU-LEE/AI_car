@@ -2,7 +2,7 @@
 REFLECT_MOTION_ON = False
 STOP_POINTS_ON = False
 SLOWDOWN_ON = False
-SPEED = 0.75  
+SPEED = 1.0
 STEER_MAX = 12
 JUNCTION_TRACK_ASSIST = True
 LANE_POINTS = "pairs" 
@@ -647,10 +647,13 @@ COURSE = _flat([
     follow(4, steer=5),
     _to_crosswalk(0.85, nth=1, gap=1.5),
     follow(0.25),
-    stop(6.5),
+    wait_green(),
     pass_crosswalk(),
-    follow(0.75),
-    
+    follow(1.25),
+    go(nth=2),
+    go(nth=2, steer=5),
+
+
     finish(),
 ])
 

@@ -155,7 +155,7 @@ AUTO_TRIM_TAU = 15.0    # Auto center-trim time constant, in seconds. Learns onl
 AUTO_STEER_MAX = 26     # Maximum steering angle while driving, in degrees. Does not exceed car.py STEER_LIMIT (26).
 STEER_RATE = 150        # Maximum change in steering angle per second, in deg/s. A smaller value turns less abruptly.
 
-BASE_SPEED = 0.3        # Speed going straight, when an action sets none.
+BASE_SPEED = 1.0        # Speed going straight, when an action sets none (full speed; was 0.3).
 STEER_SLOWDOWN = False  # True slows the car as steering grows while following the lane (speed_for). Off: the set speed is kept.
 MIN_SPEED = 0.3         # Lowest forward speed: at full steering, at the end of slow=, and while the lane is lost.
 HARD_STEER = 18         # Above this steering angle (degrees), wheel drag slows the car, so the motor command is raised. Below tr()'s 20 so right turns get it too.
@@ -325,6 +325,11 @@ LIGHT_LOCAL_V_MIN = 100  # Minimum value at that spot. A green LED tends to read
 LIGHT_PART = 2.5        # A lamp candidate inside a colored area more than this many times its size is paint (a red speed-limit sign on the floor), not a lamp.
                         # Measured: a piece of a sign ring 2.8-3.9 times, a lamp and its glow about 1.
 LIGHT_PART_S_MIN, LIGHT_PART_V_MIN = 70, 60     # How colored a pixel must be to count toward that area.
+LIGHT_GLOW = 40         # A lamp's brightest part must be this much brighter (V, 0-255) than the median around it, and
+LIGHT_CORE_S = 90       # part of it this saturated (90th percentile). Measured 20261205: lit LEDs +70-120 over the housing,
+                        # saturation 141-163; red-tinted drawers, wall, cabinet edge +8-69, saturation 51-62. None: off.
+LIGHT_CORE_V = 215      # Red: and its brightest part (90th percentile V) at least this: a lamp shines (LEDs 243-251; a red case or an
+                        # orange box in the room 171-197). None: off.
 LIGHT_NEAR = 4          # wait_green: green must lie within (red lamp size times this) of where the red lamp was.
                         # That allows the gap between lamps on the same light and ignores green objects elsewhere.
 
@@ -2195,6 +2200,28 @@ class TrafficLight:
         biggest = {"red": 0, "green": 0}
 
         signs = self.floor_signs
+        hsv_all = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)     # (Whole frame: the glow test looks around each candidate.)
+        bright, satur = hsv_all[..., 2], hsv_all[..., 1]
+
+        def glows(x, y, w, h, color="red"):
+            """A lit lamp gives off light: brighter than what is right around it (its housing, the wall behind). A red-tinted
+            drawer, wall or bag is not (recording view 20261205: RED boxes all over the room). x, y: frame px."""
+            if LIGHT_GLOW is None or LIGHT_CORE_S is None:
+                return True
+            pad = max(3, max(w, h) // 2)
+            y0_, y1_ = max(y - pad, 0), min(y + h + pad, FRAME_H)
+            x0_, x1_ = max(x - pad, 0), min(x + w + pad, FRAME_W)
+            around = bright[y0_:y1_, x0_:x1_].astype(np.int16)
+            inside = np.zeros(around.shape, bool)
+            inside[y - y0_:y - y0_ + h, x - x0_:x - x0_ + w] = True
+            if not inside.any() or inside.all():
+                return True
+            if float(np.percentile(satur[y:y + h, x:x + w], 90)) < LIGHT_CORE_S:
+                return False    # No strongly coloured part: a tinted surface (drawers 51-62), not a lit LED (141-163).
+            peak = float(np.percentile(around[inside], 90))
+            if LIGHT_CORE_V is not None and color == "red" and peak < LIGHT_CORE_V:     # (No green measured yet.)
+                return False    # Not shining: lit LEDs read 243-251 here, red or orange things in the room 115-197.
+            return peak >= float(np.median(around[~inside])) + LIGHT_GLOW
 
         def add(color, x, y, w, h, area):
             if signs is not None:       # On a red floor sign (a "30" or "70" ring): paint, not a lamp.
@@ -2253,7 +2280,7 @@ class TrafficLight:
                         ok = (0.5 <= w / h <= 2.0 and area >= 0.4 * w * h and model.fits(color, x0 + x, y0 + y, w, h, area, FRAME_W, FRAME_H))
                     else:
                         ok = self.lamp_like(w, h, area, LIGHT_AREA_MIN)
-                    if ok and not painted(color, x, y, w, h):
+                    if ok and not painted(color, x, y, w, h) and glows(x0 + x, y0 + y, w, h, color):
                         add(color, x0 + x, y0 + y, w, h, area)
 
             # 2. LED with a blown-out white center: color of the surrounding ring.
@@ -2814,9 +2841,10 @@ class CourseRunner:
                         abs(box[0] - b[0]) < max(b[2], 4) and abs(box[1] - b[1]) < max(b[3], 4) for b in self.red_boxes):
                     self.red_boxes.append(box)
         g = (lamps or {}).get("green")
-        green_here = lamps is None or self.near_red(g) or (
-            g is not None and LIGHT_MODEL is not None and LIGHT_NEAR_BOX is not None
-            and LIGHT_MODEL.near((g[0] + g[2] / 2) / FRAME_W, (g[1] + g[3] / 2) / FRAME_H, LIGHT_NEAR_BOX))
+        green_here = lamps is None or self.near_red(g)
+        # A green lamp where the registered light is counts even while a bigger red thing elsewhere keeps the frame "red".
+        green_at_light = (g is not None and LIGHT_MODEL is not None and LIGHT_NEAR_BOX is not None
+                          and LIGHT_MODEL.near((g[0] + g[2] / 2) / FRAME_W, (g[1] + g[3] / 2) / FRAME_H, LIGHT_NEAR_BOX))
         step = self.step()
         # During a turn, a new lane needs a line just ahead plus position and heading (TURN_END_*). Corner tape can match position alone.
         # Its heading is near ±1, so it is rejected here, while the exit straight has heading near 0 and is accepted.
@@ -2851,7 +2879,7 @@ class CourseRunner:
                 # go_to("A"): the registered shape has come down to where it was when the car stood at the stop.
                 "_stop": ys.get("_stop") is not None and ys.get("_stop_target") is not None and ys["_stop"] >= ys["_stop_target"],
                 # Green: a green light near the red light anywhere in the frame, or the spot that was red has changed to green (cyan included).
-                "green": self.red_seen and ((light == "green" and green_here) or self.local_light == "green"),
+                "green": self.red_seen and ((light == "green" and green_here) or green_at_light or self.local_light == "green"),
                 "obstacle": bool(obstacle), "clear": not obstacle,
                 "lost": det is None,
                 "aligned": det is not None and abs(det[0]) < ALIGN_OFFSET and abs(det[1]) < ALIGN_HEADING}
