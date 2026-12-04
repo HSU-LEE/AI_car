@@ -16,6 +16,7 @@ Usage:
   python car.py test            Steer, then forward and reverse.
   python car.py trim -4.2       Shift the saved center trim by -4.2 degrees.
 """
+import math
 import os
 import signal
 import subprocess
@@ -283,6 +284,8 @@ class Car:
         self.steer(0)
 
     def drive(self, speed):
+        if not math.isfinite(speed):
+            speed = 0.0     # NaN would pass every comparison as full power: no speed at all instead.
         speed = max(-1.0, min(1.0, speed))
         if MOTOR_INVERT:
             speed = -speed      # Positive is still forward for every caller: only the wiring is turned round here.

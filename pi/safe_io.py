@@ -33,7 +33,10 @@ def write_json(path, data, backup=True, mode=None):
                 old = path.read_text()
                 json.loads(old)         # Only a readable file is worth keeping: a damaged one must not push out a good backup.
                 bak_tmp = path.with_name(path.name + ".bak.tmp")
-                bak_tmp.write_text(old)
+                with open(bak_tmp, "w") as b:
+                    b.write(old)
+                    b.flush()
+                    os.fsync(b.fileno())        # The backup on the card too, before it replaces the last one.
                 os.replace(bak_tmp, backup_of(path))     # A copy, so the file itself is never missing, not even for a moment.
             except (OSError, ValueError):
                 pass
@@ -60,9 +63,9 @@ def read_json(path):
     Raises OSError (no such file) or ValueError (damaged, and no readable backup), as reading the file directly would.
     """
     path = Path(path)
-    text = path.read_text()
+    raw = path.read_bytes()
     try:
-        return json.loads(text)
+        return json.loads(raw.decode("utf-8"))     # (Bytes that are not even text are damage too: the backup is tried.)
     except ValueError as damaged:
         bak = backup_of(path)
         try:

@@ -28,14 +28,19 @@ def apply_sets(sets):
     """MODULE.NAME=VALUE overrides (for experiments), for example lane_track.TRACK_FAR_WEIGHT=0.2."""
     for kv in sets or ():
         key, val = kv.split("=", 1)
-        mod, name = key.rsplit(".", 1)
-        setattr(importlib.import_module(mod), name, ast.literal_eval(val))
+        mod, name = key.rsplit(".", 1) if "." in key else ("lane_follow", key)     # NAME=VALUE (as replay.py): lane_follow's.
+        try:
+            new = ast.literal_eval(val)
+        except (ValueError, SyntaxError):
+            new = val
+        setattr(importlib.import_module(mod), name, new)
 
 
 def setup(run, code, lane_model, sets=None):
     """Import lane_follow from the code folder and set it up for this recording, as replay.py does. Returns (lf, rows, driver)."""
     sys.path.insert(0, str(Path(code).resolve()))
-    with contextlib.redirect_stdout(io.StringIO()):
+    notes = io.StringIO()
+    with contextlib.redirect_stdout(notes):
         lf = importlib.import_module("lane_follow")
         apply_sets(sets)
         run = Path(run)
@@ -50,8 +55,9 @@ def setup(run, code, lane_model, sets=None):
                 spec.loader.exec_module(module)
                 course_list = module.COURSE
                 lf._course = module
-            except Exception:
+            except Exception as e:
                 module = None
+                print(f"[warning] {Path(run).name}: its course.py does not load ({type(e).__name__}: {e}): the current course is used")
         if module is not None:
             for name in dir(module):
                 if name.startswith("PERSON_") or name in ("RED_BACK_ON", "JUNCTION_TRACK_ASSIST", "LANE_POINTS"):
@@ -67,11 +73,16 @@ def setup(run, code, lane_model, sets=None):
             except (ValueError, SyntaxError):
                 new = val
             setattr(lf, key, new)
+        apply_sets(sets)        # The experiment's overrides last: they win over the recording's run.json and vision.json.
         lf.LANE_MODEL = lane_model
         rows = list(csv.DictReader(open(run / "log.csv")))
         obs = lf.ReplayObstacle() if rows and rows[0].get("obs", "") != "" else None
         driver = lf.Driver(course_list, start=int(saved.get("start") or 1), base_speed=saved.get("base_speed") or lf.BASE_SPEED,
                            obstacle=obs, person=lf.load_person(run / lf.PERSON_FILE.name))
+    driver.motor_on = saved.get("drive", True) is not False     # A steering-only run replays as one (no motion test).
+    for line in notes.getvalue().splitlines():      # The warnings among the quiet set-up (a course that does not load...).
+        if "[warning]" in line:
+            print(line, file=sys.stderr)
     return lf, rows, driver
 
 

@@ -21,6 +21,7 @@ Servo center and the traffic light cannot be set here. Servo center needs the ca
 """
 import argparse
 import json
+import math
 import shutil
 import time
 
@@ -61,11 +62,12 @@ def detect_track_color(frames):
     if float(np.median(gaps)) < COLOR_MIN_GAP:
         return None, med        # No line in view (one even floor): nothing can be said.
     share = float(np.median(bright))
-    if share < 0.5 and float(np.median([np.mean(g >= CLIP_LEVEL) for g in grays])) >= 0.5 * share:
-        return None, med        # The bright few are mostly blown out: glare on a light floor, not white lines.
+    if min(share, 1 - share) < COLOR_MIN_SHARE:
+        return None, med        # One side is a few specks (glare spots on a light floor, dust): not the lines.
     return ("black" if share > 0.5 else "white"), med
 
 
+COLOR_MIN_SHARE = 0.03  # The lines must be at least this share of the lane region (glare spots are fewer).
 COLOR_MIN_GAP = 40      # Gray levels between the lines and the floor for the track colour to be judged at all.
 REFLECT_RANGE = (0.2, 0.45)     # The cut is kept inside this range.
 REFLECT_MARGIN = 0.85   # With no reflection in view, the cut sits this far under the softest tape.
@@ -391,9 +393,11 @@ def main():
     ap.add_argument("--end", type=float, metavar="CM", help="stop-distance check with the lane's line end CM ahead of the car front")
     args = ap.parse_args()
     if args.end is not None:
-        if not END_RANGE[0] <= args.end <= END_RANGE[1]:
-            ap.error(f"--end: {END_RANGE[0]:g} to {END_RANGE[1]:g} cm (the line end must be in view; the camera reads it from "
-                     f"about 16 cm ahead of the car front, so 25 is a good place)")
+        lo = max(END_RANGE[0], math.ceil(lf.laneend_read_min()) + 2)     # From this camera's own view (the saved calibration).
+        hi = min(END_RANGE[1], math.floor(lf.view_far_cm()) - 15)
+        if not lo <= args.end <= hi:
+            ap.error(f"--end: {lo:g} to {hi:g} cm with this camera's view (a lane end is read from about "
+                     f"{lf.laneend_read_min():.0f} cm; 25 is a good place)")
         calibrate_end(args.end, args.dry)
         return
     from libcamera import controls

@@ -52,9 +52,11 @@ EVENT_LEAD_CM = 25.0    # With cm=: it counts this much before the target, so th
 BEHIND_CM = -15.0       # A junction whose near edge is past the car front by more than this is behind it.
 RESUME_TO = 12.0        # The line starting again past a side road is looked for this far past the widest road too.
 RESUME_RUN_CM = 5       # A line starting again past a side road of any width: paint where it would run, this many cm in a row,
-RESUME_EMPTY_CM = 9.0   # after at least this much road with no paint there (roads are 10 cm and wider; a dashed line's gaps
+RESUME_EMPTY_CM = 10.0  # after at least this much road with no paint there (roads are 10 cm and wider; a dashed line's gaps
 RESUME_NOISE = 0.2      # and tape breaks are shorter). That stretch may have this share of noise.
 RESUME_EMPTY_FROM = 4.0 # The empty stretch is looked at from this far past the end (a lane end read a little short).
+BREAK_HITS = 2          # Paint seen this many times (cm) in that stretch: the line goes on there, a break in the tape.
+RESUME_SIGHTINGS = 3    # A track's line counts as starting again once seen so in this many frames (not one stray one).
 ANGLE_CM = 15.0         # The two lines' ends of one junction, approached at an angle, can lie this far apart.
 CONFIRMED_DROP = -5     # A confirmed track is dropped once its agreement votes (one per cm) fall below this: a point that
                         # stays at one distance from the car (the end of a line in a curve) is not on the floor.
@@ -151,7 +153,10 @@ def features(det, lf):
         if not model and not crosswalk_past(det, lf, z):
             line = spans[0] if side == "left" else spans[1]
             resume = starts_again(det, lf, mask, line, y, top)
-        out.append(Feature("end_L" if side == "left" else "end_R", z, resume=resume))
+            if resume is None:      # A break in the tape (the line goes on a few cm later): not a lane end at all. Said as
+                out.append(Feature("gap_L" if side == "left" else "gap_R", z))     # such: a lane end tracked there
+                continue                                                           # from far off is taken back.
+        out.append(Feature("end_L" if side == "left" else "end_R", z, resume=bool(resume)))
     return out
 
 
@@ -199,7 +204,8 @@ def crosswalk_past(det, lf, z_end):
 
 
 def starts_again(det, lf, mask, line, y_end, top):
-    """Whether the lane line that ends at y_end shows again a road's width farther on, where it would run (side road)."""
+    """Whether the lane line that ends at y_end shows again a road's width farther on, where it would run (side road).
+    None: it shows again sooner than any road (a break in the tape or a dashed line), so it does not end there at all."""
     z_end = lf.floor_cm(y_end)
     k = z_end * (y_end - lf.HORIZON_Y)       # floor_cm(y) = k / (y - HORIZON_Y)
     cs = det.frame_row_sums(mask)
@@ -217,6 +223,8 @@ def starts_again(det, lf, mask, line, y_end, top):
         return bool(hi > lo and cs[r, hi] > cs[r, lo])
     near = [paint(z) for z in np.arange(z_end + RESUME_EMPTY_FROM, z_end + RESUME_EMPTY_CM, 1.0)]
     near = [v for v in near if v is not None]
+    if len(near) >= 3 and sum(near) >= BREAK_HITS:
+        return None         # Paint again within the stretch a road would need: a break in the tape, not an end.
     if not near or sum(near) > RESUME_NOISE * len(near):
         return False
     run = best = 0
@@ -231,10 +239,12 @@ def starts_again(det, lf, mask, line, y_end, top):
 
 class Track:
     __slots__ = ("id", "kind", "z", "z0", "cont", "resume", "deg", "hits", "agree", "first_s", "seen_s", "confirmed", "hist",
-                 "vote_s")
+                 "vote_s", "resume_hits")
 
     def __init__(self, tid, f, s):
-        self.id, self.kind, self.z, self.z0, self.cont, self.resume, self.deg = tid, f.kind, f.z, f.z, f.cont, f.resume, f.deg
+        self.id, self.kind, self.z, self.z0, self.cont, self.deg = tid, f.kind, f.z, f.z, f.cont, f.deg
+        self.resume_hits = 1 if f.resume else 0
+        self.resume = self.resume_hits >= RESUME_SIGHTINGS
         self.hits, self.agree, self.first_s, self.seen_s, self.confirmed = 1, 0, s, s, False
         self.hist = []              # Recent sightings (raw distance by the motor command, z seen): the odometer's real scale.
         self.vote_s = s             # Where the last agreement vote was: one vote per cm driven, not per frame.
@@ -277,8 +287,9 @@ def classify(kinds, cont, resumes=()):
 
 
 class JunctionTracker:
-    def __init__(self, near_view=4.0, far_view=60.0):
+    def __init__(self, near_view=4.0, far_view=60.0, end_near=None):
         self.tracks, self.next_id, self.s = [], 1, None
+        self.end_near = near_view if end_near is None else end_near     # Lane ends are read only from here (lane_end).
         self.ratio = None       # This frame: real cm per raw cm (the motor command's), from the tracks coming closer, or None.
         self.protect = set()    # Track ids never dropped by votes: the junction an action counted (it ends by them).
         self.raw = None
@@ -293,6 +304,12 @@ class JunctionTracker:
         self.raw = raw
         for t in self.tracks:
             t.z -= ds
+        # Breaks in the tape: a lane end tracked at one (confirmed while its far side was out of view) is not one.
+        gaps = [f for f in feats if f.kind.startswith("gap")]
+        if gaps:
+            self.tracks = [t for t in self.tracks if t.id in self.protect or not any(
+                t.kind == "end" + g.kind[3:] and abs(t.z - g.z) <= max(MATCH_CM, MATCH_SHARE * abs(g.z)) for g in gaps)]
+            feats = [f for f in feats if not f.kind.startswith("gap")]
         free = list(self.tracks)
         ratios = []
         for f in sorted(feats, key=lambda f: f.z):
@@ -312,7 +329,9 @@ class JunctionTracker:
             driven = s - t.first_s
             if driven >= 1.0 and s - t.vote_s >= 1.0:    # Has it come closer by as much as the car drove since it was first seen?
                 came = t.z0 - f.z                       # (One vote per cm driven: slow driving gives no more votes.)
-                ok = (abs(came - driven) <= AGREE_CM + AGREE_SHARE * driven
+                # (It must have come closer by at least half the distance: a still reflection, came ~0, passes the
+                # absolute tolerance while little has been driven.)
+                ok = ((abs(came - driven) <= AGREE_CM + AGREE_SHARE * driven and came >= AGREE_RATIO[0] * driven)
                       or (driven >= AGREE_MIN_CM and AGREE_RATIO[0] * driven <= came <= AGREE_RATIO[1] * driven))
                 t.agree += 1 if ok else -1
                 t.vote_s = s
@@ -326,13 +345,15 @@ class JunctionTracker:
             t.z, t.cont, t.hits, t.seen_s = f.z, f.cont, t.hits + 1, s
             if f.deg is not None:
                 t.deg = f.deg
-            t.resume = t.resume or f.resume
+            t.resume_hits += 1 if f.resume else 0
+            t.resume = t.resume_hits >= RESUME_SIGHTINGS     # (Then it stays: the far road goes out of view as the car nears.)
             if (not t.confirmed and t.hits >= CONFIRM_HITS and s - t.first_s >= CONFIRM_CM and t.agree >= 1):
                 t.confirmed = True
         self.ratio = float(np.median(ratios)) if ratios else None
         keep = []
         for t in self.tracks:
-            in_view = self.near_view <= t.z <= self.far_view
+            near = self.end_near if t.kind.startswith("end") else self.near_view
+            in_view = near <= t.z <= self.far_view
             lost = t in free and in_view and s - t.seen_s > LOSE_CM
             if t.z < GONE_CM or (not t.confirmed and (lost or t.agree < -2)) or (t.agree < CONFIRMED_DROP and t.id not in self.protect):
                 continue
@@ -357,6 +378,8 @@ class JunctionTracker:
                 # The two ends of one junction approached at an angle merge whatever they do past it (a +'s both start
                 # again). An L's outer end at the line across does not join across a line that starts again: that is a
                 # + or a side road, and the line across past it is the next junction's.
+                # (Whether each end starts again is not compared here: the nearer end's line is seen starting again first,
+                # so a + approached at an angle would be split in two for a while.)
                 if (t.z - g[-1].z <= GROUP_CM or (other_side and t.z - first <= ANGLE_CM)
                         or (other_side and not resumed and at_line and t.z - first <= CROSS_GAP[1])):
                     g.append(t)
@@ -380,8 +403,8 @@ class JunctionTracker:
 class JunctionWatch:
     """until="junction" with the tracker: which junction an action ends on, and which ones are used up."""
 
-    def __init__(self, near_view=4.0, far_view=60.0):
-        self.tracker = JunctionTracker(near_view, far_view)
+    def __init__(self, near_view=4.0, far_view=60.0, end_near=None):
+        self.tracker = JunctionTracker(near_view, far_view, end_near)
         self.used_ids = set()
         self.ghosts = []        # Near distances of used junctions, carried on by odometry: one lost and seen again is still used.
         self.s = None
@@ -474,8 +497,8 @@ def listing(feats):
     """(kind, z, deg) of each shape in view, nearest first, merging near-duplicates of one kind (registration list)."""
     out = []
     for f in sorted(feats, key=lambda f: f.z):
-        if any(k == f.kind and abs(z - f.z) < 2.0 for k, z, _ in out):
-            continue
+        if f.kind.startswith("gap") or any(k == f.kind and abs(z - f.z) < 2.0 for k, z, _ in out):
+            continue        # (A break in the tape is not a shape to stop by.)
         out.append((f.kind, float(f.z), f.deg))
     return out
 
@@ -483,9 +506,9 @@ def listing(feats):
 class StopWatch:
     """go_to("A"): the registered shape, found among the tracked ones, and how far the car still has to go to stop by it."""
 
-    def __init__(self, model, near_view=2.0, far_view=70.0):
+    def __init__(self, model, near_view=2.0, far_view=70.0, end_near=None):
         self.model = model
-        self.tracker = JunctionTracker(near_view, far_view)
+        self.tracker = JunctionTracker(near_view, far_view, end_near)
         self.locks = {}         # name -> track id followed for it in this action
         self.used = set()       # Track ids a stop already happened at, or passed with nth=.
         self.ghosts = []        # (kind, z) of those, carried on by the distance driven: one lost and found again under a

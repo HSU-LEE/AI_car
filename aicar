@@ -31,7 +31,7 @@ die() { red "$*"; exit 1; }
 # --- Find the Pi ---
 is_aicar() {
     nc -z -G 1 "$1" 22 2>/dev/null &&
-        [ "$(ssh -o BatchMode=yes -o ConnectTimeout=4 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        [ "$(ssh -n -o BatchMode=yes -o ConnectTimeout=4 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
                  -o ControlPath=none -o LogLevel=ERROR "pi@$1" hostname 2>/dev/null)" = "aicar" ]
     # (The probe stores no key: other ssh devices on the network are only asked their name. The car's key is kept by
     # the first real connection, under aicar-car, in SSH_OPTS.)
@@ -40,6 +40,10 @@ is_aicar() {
 find_host() {
     # AICAR_HOST, then the last address, home Wi-Fi, the hotspot, then a scan of this network.
     local h
+    h=${AICAR_HOST:-$(cat "$STATE/host" 2>/dev/null)}
+    if [ -n "$h" ] && [ "$(ssh "${SSH_OPTS[@]}" -n -o BatchMode=yes "pi@$h" hostname 2>/dev/null)" = "aicar" ]; then
+        echo "$h"; return 0        # The known car, through its pinned key (and the open connection, when there is one).
+    fi
     for h in ${AICAR_HOST:-} $(cat "$STATE/host" 2>/dev/null) 192.168.0.38 10.42.0.1; do
         if is_aicar "$h"; then echo "$h" > "$STATE/host"; echo "$h"; return 0; fi
     done
@@ -82,7 +86,7 @@ open_stream() {
 }
 
 # --- Update code ---
-remote_sums() { run "cd ~/$REMOTE && md5sum *.py 2>/dev/null"; }
+remote_sums() { run "cd ~/$REMOTE && md5sum *.py *.sh 2>/dev/null"; }     # Code files a push replaces.
 
 cmd_push() {
     host
@@ -115,7 +119,7 @@ save_sums() {
 }
 
 local_sums() {      # The Mac's code files as md5sum prints them (after a push the Pi has exactly these).
-    (cd "$CODE" && for f in *.py; do printf '%s  %s\n' "$(md5 -q "$f")" "$f"; done)
+    (cd "$CODE" && for f in *.py *.sh; do [ -f "$f" ] && printf '%s  %s\n' "$(md5 -q "$f")" "$f"; done)
 }
 
 cmd_pull_code() {
@@ -312,7 +316,8 @@ cmd_autostart() {
                 green "Autostart service: checked, no problems (not installed: aicar autostart on)" ;;
         on)
             cmd_push >/dev/null || exit 1
-            run "echo $unit | base64 -d | sudo tee $AUTOSTART_UNIT >/dev/null &&
+            run "touch ~/$REMOTE/drive.log &&       # pi's own file: systemd (root) must not create it root-owned
+                 echo $unit | base64 -d | sudo tee $AUTOSTART_UNIT >/dev/null &&
                  sudo systemd-analyze verify $AUTOSTART_UNIT && sudo systemctl daemon-reload && sudo systemctl enable aicar-drive.service" &&
                 green "Autostart ON: from the next power-on the car waits for the start button by itself. Off: aicar autostart off" ;;
         off)
@@ -394,6 +399,7 @@ cmd_replay() {
 
 cmd_clean_runs() {
     local keep="${1:-5}"
+    [[ "$keep" =~ ^[0-9]+$ ]] && [ "$keep" -le 1000 ] || die "Usage: aicar clean-runs [how many to keep, 0 to 1000]"
     local list
     list=$(run "ls -1 ~/$REMOTE/runs 2>/dev/null | head -n -$keep")
     [ -n "$list" ] || { echo "No recordings to delete (the last ${keep} are kept)"; return; }
@@ -499,7 +505,10 @@ autonomous() {
     # $1 is --drive or empty. A leading number is the speed. Anything else is passed to lane_follow.py.
     local drive="$1"; shift
     local args=()
-    if [ $# -gt 0 ] && [[ "$1" =~ ^[0-9.]+$ ]]; then args+=(--speed "$1"); shift; fi
+    if [ $# -gt 0 ] && [[ "$1" =~ ^[0-9.]+$ ]]; then
+        is_num "$1" 0 1 || die "The speed must be 0 to 1 ($1)"
+        args+=(--speed "$1"); shift
+    fi
     args+=("$@")
     # go follows the start button setting on the Pi (aicar button) unless --button is given.
     if [ "$drive" = --drive ]; then
@@ -702,7 +711,7 @@ EOF
 # --- Dispatch ---
 cmd="${1:-help}"; shift || true
 case "$cmd" in
-    help|-h|--help|course|set|test-vision|person|replay|light|crosswalk|line|stoppoint) ;;   # These run without a Pi connection, or ask something first and connect after.
+    help|-h|--help|course|set|test-vision|person|replay|light|crosswalk|line|stoppoint|drive-log) ;;   # These run without a Pi connection, or ask something first and connect after.
     *) host ;;      # Look up the Pi once. Later commands reuse that address.
 esac
 case "$cmd" in
@@ -713,7 +722,8 @@ case "$cmd" in
     check)       run "$(in_dir "$PY check_env.py")" 2>&1 | grep -E '^  (OK|FAIL)|Camera' ;;
     test-vision) ensure_mac_venv; "$ROOT/.venv/bin/python" "$ROOT/tests/test_vision.py" ;;
     reboot)      run "sudo reboot" 2>/dev/null; green "Rebooting. Reconnect in about a minute." ;;
-    fast-boot)   cmd_push && run_tty "bash ~/$REMOTE/fast_boot.sh ${1:-}" ;;
+    fast-boot)   [[ "${1:-}" =~ ^(|undo)$ ]] || die "Usage: aicar fast-boot [undo]"
+                 cmd_push && run_tty "bash ~/$REMOTE/fast_boot.sh ${1:-}" ;;
     shutdown)    run "sudo shutdown -h now" 2>/dev/null; green "Shutting the Pi down. Unplug the power once the green LED is off." ;;
 
     drive-keys)  not_driving; [ -z "${1:-}" ] || is_num "$1" 0 1 || die "Usage: aicar drive-keys [max speed 0 to 1]"
@@ -746,13 +756,14 @@ case "$cmd" in
     line)        cmd_landmark line "$@" ;;
     stoppoint)   cmd_landmark stop "$@" ;;
     calibrate)   cmd_calibrate "$@" ;;
-    gap-probe)   run "$DRIVING" && die "A drive is running. aicar stop first"
+    gap-probe)   [ -z "${1:-}" ] || is_num "$1" 1 300 || die "Usage: aicar gap-probe [seconds 1 to 300]"
+                 run "$DRIVING" && die "A drive is running. aicar stop first"
                  cmd_push && run "bash ~/$REMOTE/stop_all.sh" >/dev/null &&
-                 run "$(in_dir "$PY -u gap_probe.py ${1:-20}")" 2>&1 | grep -vE 'INFO|WARN|^\[[0-9]+:' &&
+                 run_tty "$(in_dir "$PY -u gap_probe.py ${1:-20}")" 2>&1 | grep -vE 'INFO|WARN|^\[[0-9]+:' &&     # (Ctrl+C reaches the Pi)
                  scp -q "${SSH_OPTS[@]}" "pi@$HOST:$REMOTE/gap_probe.csv" "$SNAPS/gap_probe.csv" &&
                  echo "Per-frame log: $SNAPS/gap_probe.csv" ;;
     focus)       run "$DRIVING" && die "A drive is running. aicar stop first"
-                 cmd_push && run "bash ~/$REMOTE/stop_all.sh" >/dev/null && run "$(in_dir "$PY calibrate.py --focus-only $*")" 2>&1 | grep -vE 'INFO|WARN|^\[[0-9]+:' ;;
+                 cmd_push && run "bash ~/$REMOTE/stop_all.sh" >/dev/null && run_tty "$(in_dir "$PY calibrate.py --focus-only $*")" 2>&1 | grep -vE 'INFO|WARN|^\[[0-9]+:' ;;
     camera)      run "$DRIVING" && die "A drive has the camera. View: aicar log   Stop: aicar stop"
                  cmd_push && open_stream && run_tty "$(in_dir "$PY camera_view.py")" ;;
     set)         open -t "$CODE/lane_follow.py"; echo "Edit the settings at the top, save, then: aicar push" ;;

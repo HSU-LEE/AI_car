@@ -48,8 +48,10 @@ pi_status() {
         echo "  ${R}●${N} 파이에 연결되지 않았습니다 ${D}(명령을 실행하면 자동으로 다시 찾습니다. 차 전원과 와이파이를 확인하세요)${N}"
         return
     fi
+    # The same ssh options as aicar (its pinned car key, keep-alive): a connection opened here is shared with aicar.
     state=$(ssh -n -o BatchMode=yes -o ConnectTimeout=2 -o ControlMaster=auto \
-                -o "ControlPath=$STATE/cm-%r@%h" -o ControlPersist=120 "pi@$h" \
+                -o "ControlPath=$STATE/cm-%r@%h" -o ControlPersist=120 -o ServerAliveInterval=2 -o ServerAliveCountMax=3 \
+                -o HostKeyAlias=aicar-car -o "UserKnownHostsFile=$STATE/known_hosts" -o StrictHostKeyChecking=accept-new "pi@$h" \
                 'p=$(cat ~/aicar/drive.pid 2>/dev/null) && ps -p "$p" -o args= | grep -q lane_follow && echo drive
                  grep -q "\"enabled\": *false" ~/aicar/button.json 2>/dev/null && echo button-off' 2>/dev/null)
     local btn="${D}버튼 출발 켜짐${N}"

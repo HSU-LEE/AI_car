@@ -65,7 +65,7 @@ class LanePairs:
         s0 = lf.FRAME_H - 1 - half - H          # Nearest: the frame bottom.
         s1 = top + half - H                     # Farthest: the top of the band area.
         if s1 < 4 or s0 <= s1:
-            return np.zeros(0)
+            return np.zeros(0, dtype=int)     # (An index array: integers even when empty.)
         t = np.linspace(0.0, 1.0, PAIR_ROWS)
         if PAIR_SPACING == "screen":
             s = s0 + (s1 - s0) * t

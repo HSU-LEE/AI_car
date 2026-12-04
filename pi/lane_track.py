@@ -91,6 +91,7 @@ class LaneTracker:
 
     def reset(self):
         self.p, self.bad, self.age = None, 0, 0
+        self.far_cache = (np.zeros((0, 4)), 0)      # The old lane's far pieces are not this one's.
 
     @staticmethod
     def inside(p):

@@ -29,6 +29,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--max-speed", type=float, default=0.6, help="maximum speed (0 to 1)")
     args = ap.parse_args()
+    if not 0.0 <= args.max_speed <= 1.0:        # (NaN fails this too: it would read as full power)
+        ap.error("--max-speed must be 0 to 1")
 
     print(__doc__)
     stop_on_signals()       # aicar stop, or the ssh session dropping, stops the car like Ctrl+C.
@@ -72,8 +74,11 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)
-        car.close()
+        car.close()     # First: a terminal already gone (ssh dropped) makes the next line fail.
+        try:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        except OSError:
+            pass
         print("\nStopped")
 
 

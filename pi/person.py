@@ -22,6 +22,7 @@ its colors are compared (NEAR_COLOR), and only something far bigger than a figur
 Saved to person.json on the Pi. `aicar push` does not overwrite it.
 """
 import time
+import os
 import shutil
 import threading
 from pathlib import Path
@@ -798,7 +799,18 @@ class PersonDetector:
             view.pop("photo", None)
             if photo is not None and photo.size:
                 view["photo"] = f"{i:03d}.jpg"
-                cv2.imwrite(str(folder / view["photo"]), photo, [cv2.IMWRITE_JPEG_QUALITY, 100, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
+                ok, data = cv2.imencode(".jpg", photo, [cv2.IMWRITE_JPEG_QUALITY, 100, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
+                if not ok:
+                    raise OSError(f"photo {i} could not be encoded")
+                with open(folder / view["photo"], "wb") as f:      # On the card before person.json names the folder.
+                    f.write(data.tobytes())
+                    f.flush()
+                    os.fsync(f.fileno())
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         write_json(path, {"rule": RULE, "match": self.match, "shape": self.shape, "views": self.views, "background": self.background.tolist(),
                           "photos": folder.name})
         for other in base.parent.glob(PHOTO_DIR + "*"):
@@ -823,8 +835,12 @@ class PersonDetector:
             det.photos = [cv2.imread(str(folder / v["photo"])) if v.get("photo") else None for v in det.views]
         except (OSError, ValueError, KeyError):
             return None
-        det.fit()
-        det.auto_tune()
+        try:
+            det.fit()
+            det.auto_tune()
+        except (KeyError, TypeError, ValueError, IndexError) as e:     # A view missing a field (hand-edited, damaged).
+            print(f"[warning] {Path(path).name} does not read as a registered figure ({type(e).__name__}): not used")
+            return None
         return det
 
 

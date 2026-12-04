@@ -74,11 +74,14 @@ touch $B/ssh
 
 # --- Wi-Fi regulatory domain, I2C/SPI ---
 grep -q ieee80211_regdom $B/cmdline.txt || sed -i '1 s/$/ cfg80211.ieee80211_regdom=KR/' $B/cmdline.txt
-grep -q '^dtparam=i2c_arm=on' $B/config.txt || printf '\n# AICAR\ndtparam=i2c_arm=on\ndtparam=spi=on\n' >> $B/config.txt
+[ -z "$(tail -c 1 $B/config.txt)" ] || echo >> $B/config.txt      # A last line without its newline would join the next.
+grep -q '^dtparam=i2c_arm=on' $B/config.txt || printf '\n# AICAR\ndtparam=i2c_arm=on\n' >> $B/config.txt
+grep -q '^dtparam=spi=on' $B/config.txt || printf 'dtparam=spi=on\n' >> $B/config.txt
 # Hardware PWM: channel 0 on GPIO18 (steering servo), channel 1 on GPIO13 (motor speed, 20 kHz in car.py). Camera Module 3.
 grep -q '^dtoverlay=pwm' $B/config.txt || printf 'dtoverlay=pwm-2chan,pin=18,func=2,pin2=13,func2=4\n' >> $B/config.txt
 grep -q '^dtoverlay=imx708' $B/config.txt || printf 'dtoverlay=imx708\n' >> $B/config.txt
 grep -q '^# Faster boot (aicar)' $B/config.txt || printf '\n# Faster boot (aicar): no rainbow screen, no Bluetooth (the UART stays free)\ndisable_splash=1\ndtoverlay=disable-bt\n' >> $B/config.txt
+rm -f $R/etc/systemd/system/multi-user.target.wants/hciuart.service      # No Bluetooth modem to start (disable-bt).
 grep -q '^i2c-dev' $R/etc/modules || echo i2c-dev >> $R/etc/modules
 
 chroot $R systemctl enable ssh avahi-daemon NetworkManager >/dev/null 2>&1

@@ -59,6 +59,9 @@ class Obstacle:
                 time.sleep(SAMPLE_DT)
                 continue
             self.samples.append(value)
+            if len(self.samples) < self.samples.maxlen:
+                time.sleep(SAMPLE_DT)       # The window fills first: one chattering sample at start is not "near".
+                continue
             self.ratio = sum(self.samples) / len(self.samples)
             now = time.monotonic()
             if not self._near and self.ratio >= ON_RATIO:

@@ -6,6 +6,8 @@ is one (EndRuler). Steering and turns do not use this.
 
 CM_PER_CMD = 25.0       # cm/s at motor command 1.0 (lane_follow.MOTOR_CM_PER_CMD gives the drive's).
 MEASURED_WEIGHT = 0.5   # How much a speed measured on a line counts against the one from the command.
+MEASURED_RANGE = (0.5, 1.6)     # A measured speed outside this share of the commanded one is a misread (a jump to the
+                                # other line's end), not blended in.
 MIN_MEASURED = 3.0      # cm/s: a measured speed below this, while driving, is a bad reading.
 MAX_DT = 0.5            # s: a longer frame gap is not driving (the motor watchdog stops the car after 0.5 s). A stop for
                         # the figure passes command 0, so it counts nothing anyway.
@@ -33,7 +35,8 @@ class Odometer:
         dt = 0.0 if self.t is None else min(max(now - self.t, 0.0), MAX_DT)
         self.raw += cmd * self.cm_per_cmd * dt
         speed = cmd * self.cm_per_cmd * self.scale
-        if measured is not None and measured >= MIN_MEASURED and cmd > 0:
+        if measured is not None and measured >= MIN_MEASURED and cmd > 0 \
+                and MEASURED_RANGE[0] * speed <= measured <= MEASURED_RANGE[1] * speed:     # (a spike is not blended in)
             speed = (1 - MEASURED_WEIGHT) * speed + MEASURED_WEIGHT * measured
         if cmd == 0 and self.speed > 0 and self.coast_left <= 0:      # Just stopped: the slide begins.
             self.coast_v, self.coast_left = self.speed, 2 * self.slide_sec

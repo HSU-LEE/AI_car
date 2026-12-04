@@ -48,7 +48,8 @@ class LightModel:
         try:
             data = read_json(path)
             return cls(data.get("samples", [])) if data.get("samples") else None
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, KeyError, TypeError, IndexError):
+            print(f"[warning] {Path(path).name} does not read as a registration (damaged or of another kind): not used")
             return None
 
     def save(self, path=LIGHT_FILE):
@@ -145,7 +146,8 @@ class CrosswalkModel:
         try:
             data = read_json(path)
             return cls(data.get("views", [])) if data.get("views") else None
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, KeyError, TypeError, IndexError):
+            print(f"[warning] {Path(path).name} does not read as a registration (damaged or of another kind): not used")
             return None
 
     def save(self, path=XWALK_FILE):
@@ -198,7 +200,8 @@ class LineModel:
         try:
             data = read_json(path)
             return cls(data.get("samples", [])) if data.get("samples") else None
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, KeyError, TypeError, IndexError):
+            print(f"[warning] {Path(path).name} does not read as a registration (damaged or of another kind): not used")
             return None
 
     def save(self, path=LINE_FILE):
@@ -276,7 +279,7 @@ class StopModel:
             data = read_json(path)
         except (OSError, ValueError):
             return None
-        if not isinstance(data, dict) or not data.get("points"):
+        if not isinstance(data, dict) or not isinstance(data.get("points"), dict) or not data["points"]:
             return None
         if data.get("version") != STOP_VERSION:
             return OldStops()

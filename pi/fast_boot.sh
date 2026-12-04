@@ -11,7 +11,8 @@
 #   disable_splash              the rainbow screen at power-on
 set -euo pipefail
 
-UNITS=(NetworkManager-wait-online.service e2scrub_reap.service bluetooth.service apt-daily.timer apt-daily-upgrade.timer man-db.timer)
+UNITS=(NetworkManager-wait-online.service e2scrub_reap.service bluetooth.service hciuart.service apt-daily.timer apt-daily-upgrade.timer man-db.timer)
+# (hciuart: with disable-bt there is no Bluetooth modem to start; left on it fails and waits at every boot.)
 CONFIG=/boot/firmware/config.txt
 MARK="# Faster boot (aicar)"
 

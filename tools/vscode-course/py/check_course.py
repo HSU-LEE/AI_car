@@ -27,7 +27,7 @@ def main():
     try:
         code = compile(src, path, "exec")
     except SyntaxError as e:
-        report(e.lineno, f"SyntaxError: {e.msg}", "error", (e.offset or 1) - 1, (e.end_offset or 0) - 1 if e.end_offset else None)
+        report(e.lineno, f"SyntaxError: {e.msg}", "error", (e.offset or 1) - 1, (getattr(e, "end_offset", None) or 1) - 1 if getattr(e, "end_offset", None) else None)     # (end_offset: Python 3.10+)
         print(json.dumps({"ok": False, "steps": [], "problems": problems}))
         return
 

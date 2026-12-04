@@ -86,6 +86,7 @@ def main():
     obs = lf.ReplayObstacle() if rows and rows[0].get("obs", "") != "" else None
     driver = lf.Driver(course_list, start=int(saved.get("start") or 1), base_speed=saved.get("base_speed") or lf.BASE_SPEED,
                        obstacle=obs, person=lf.load_person(run / lf.PERSON_FILE.name))
+    driver.motor_on = saved.get("drive", True) is not False     # A steering-only run replays as one (no motion test).
     detect, steering, course = driver.detect, driver.steering, driver.course
     out = Path(args.out) if args.out else run / "replay.mp4"
     writer = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"mp4v"), 20,

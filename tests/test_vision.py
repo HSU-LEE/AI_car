@@ -4947,8 +4947,9 @@ def test_v2_paths():
                     break
                 s_cm += 1.5
                 t += 0.05
-        check("v2 to_junction(cm=20): ends with the junction about 20 cm ahead (road 30 cm wide, no ruler reading)",
-              end_at is not None and abs(end_at - 20.0) <= 2.0, end_at)
+        goal = lf.CourseRunner.laneend_target({"cm": 20})      # 20, or less if the view cannot confirm a junction that far
+        check(f"v2 to_junction(cm=20): ends with the junction about {goal:.0f} cm ahead (road 30 cm wide, no ruler reading)",
+              end_at is not None and abs(end_at - goal) <= 2.0, (end_at, goal))
     finally:
         lf.JUNCTION_ENGINE, lf.STOP_SLIDE_SEC = old_engine, old_slide
 
@@ -5070,7 +5071,8 @@ def test_stop_slide():
         lf.JUNCTION_ENGINE = "v1"
         v1 = lf.CourseRunner.laneend_target({"cm": 30})
         lf.JUNCTION_ENGINE = old_engine
-        check("v2: cm= up to LANEEND_MAX_CM_V2 (45) is kept, v1 holds it at 28", v2 == 30.0 and v1 == lf.LANEEND_MAX_CM, (v2, v1))
+        check("v2: cm= up to LANEEND_MAX_CM_V2 (45) is kept (a far one is warned about), v1 holds it at 28",
+              v2 == 30.0 and v1 == lf.LANEEND_MAX_CM, (v2, v1))
     finally:
         lf.STOP_SLIDE_SEC = old
 

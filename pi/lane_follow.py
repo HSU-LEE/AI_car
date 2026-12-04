@@ -224,6 +224,10 @@ LANEEND_BASE_CM = 10.0  # to_junction() with no cm=: ends with the line end this
 LANEEND_MIN_CM = 4.5    # The nearest cm= kept. The picture reads a lane end down to laneend_read_min() (about 16 cm with the
                         # current calibration); v2 counts the rest by the distance driven.
 LANEEND_MAX_CM = 28.0   # v1 only: the farthest it was read and confirmed with the old view (top about 31 cm). v2: LANEEND_MAX_CM_V2.
+JUNCTION_SEE_CM = 33.0      # v2 cm= limit: a road up to 25 cm, the row test's margin at the view top and the confirming
+                            # drive. (A 30 cm road is seen a further 5 cm later.)
+CROSS_PAST_CM = 5.0         # cross(): ends once the car front is this far past the junction's far side, if the lane did not
+                            # end it before (a lane width more would reach a junction close behind).
 END_JUMP_SHARE = 0.06       # The ruler's jump limits (-6..+3 cm) widen by this share of the distance read (2-3 px far off).
 LANEEND_MAX_CM_V2 = 45.0    # v2: the junction is tracked from far off (up to the ROI top, view_far_cm(): about 80 cm now), so
                             # cm= up to this works.
@@ -407,6 +411,14 @@ def terminal_enter():
         return False
     except OSError:
         return False
+
+
+def speed_arg(text):
+    """--speed: a number 0 to 1 (argparse type). NaN or out of range is refused, not clamped to full power."""
+    v = float(text)
+    if not (0.0 <= v <= 1.0):       # (NaN fails this too)
+        raise argparse.ArgumentTypeError(f"speed must be 0 to 1 ({text})")
+    return v
 
 
 def lost_hold(speed):
@@ -2503,8 +2515,15 @@ def laneend_read_min():
 
 
 def laneend_max():
-    """The farthest cm= a lane end can be stopped by (LANEEND_MAX_CM_V2 with the v2 junction tracking)."""
+    """The farthest cm= kept (LANEEND_MAX_CM_V2 with the v2 tracking). See laneend_sure_max() for what the view allows."""
     return LANEEND_MAX_CM_V2 if JUNCTION_ENGINE == "v2" else LANEEND_MAX_CM
+
+
+def laneend_sure_max():
+    """v2: the farthest cm= that a junction is surely confirmed before (its line across or the line starting again in
+    view, for roads up to about 25 cm): view_far_cm() - JUNCTION_SEE_CM. Farther ones still work on narrower roads, so
+    they are only warned about, not cut."""
+    return view_far_cm() - JUNCTION_SEE_CM
 
 
 class CourseRunner:
@@ -2538,6 +2557,10 @@ class CourseRunner:
             if self.uses_laneend(step) and JUNCTION_ENGINE == "v2" and step["cm"] < laneend_read_min():
                 print(f"[note] step {n}: cm={step['cm']:g} is below the view (the lane end is read down to about "
                       f"{laneend_read_min():.0f} cm): the last part is counted by the distance driven")
+            if self.uses_laneend(step) and JUNCTION_ENGINE == "v2" and step["cm"] > laneend_sure_max():
+                print(f"[warning] step {n}: cm={step['cm']:g} is far for this camera view: a junction is seen whole (its line "
+                      f"across, or the line starting again) only once its lane end is about {laneend_sure_max():.0f} cm "
+                      f"ahead on a 25 cm road, so on wide roads the car stops nearer than {step['cm']:g}")
             if step["until"] == "junction" and step.get("at") is not None and step.get("cm") is not None:
                 print(f"[warning] step {n}: at={step['at']:g} and cm={step['cm']:g} together: at= decides when the junction "
                       f"counts, then the car still drives on until the lane end is {step['cm']:g} cm ahead. Give one of them")
@@ -2564,9 +2587,9 @@ class CourseRunner:
         self.paused = False     # Standing still for the LEGO figure. Driver fills it every frame.
         self.ruler = EndRuler()     # cm=: where the end line is.
         # until="junction" by shape (v2). The tracker's view: the floor the camera reads, from the calibration.
-        self.jw = junction_v2.JunctionWatch(view_near_cm(), view_far_cm()) if JUNCTION_ENGINE == "v2" else None
+        self.jw = junction_v2.JunctionWatch(view_near_cm(), view_far_cm(), laneend_read_min()) if JUNCTION_ENGINE == "v2" else None
         # go_to(): stop points by line shape. None without registered ones (or with an old picture-kind stops.json).
-        self.sw = (junction_v2.StopWatch(STOP_MODEL, view_near_cm(), view_far_cm())
+        self.sw = (junction_v2.StopWatch(STOP_MODEL, view_near_cm(), view_far_cm(), laneend_read_min())
                    if STOP_MODEL is not None and not STOP_MODEL.old else None)
         self.stop_name = None       # The stop point Driver.find_stop followed this frame.
         self.junc_used = False      # The last action ended on a junction line, so that line may still be in front of the car.
@@ -2617,7 +2640,7 @@ class CourseRunner:
             # the car front is past the junction's far side by a lane width (the lane may not show at once over there).
             st = self.step()
             far = self.jw.far_side() if getattr(self, "jw_ended", False) else None
-            self.cross_until_s = (self.jw.s + far + LANE_CM if far is not None and self.jw.s is not None and st is not None
+            self.cross_until_s = (self.jw.s + far + CROSS_PAST_CM if far is not None and self.jw.s is not None and st is not None
                                   and st["do"] == "straight" and st["until"] == "lane" else None)
             self.jw_ended = False
         if getattr(self, "sw", None) is not None:
@@ -2938,6 +2961,20 @@ class CourseRunner:
                 if band is not None:
                     ruler.z, ruler.t, ruler.guess = floor_cm(band), now, True
 
+    def forget_shapes(self):
+        """After a back-up: no tracked shape is trusted (the reverse distance is rough). The action looks for its junction
+        or stop shape again from what it sees; used junctions stay used (their ghosts)."""
+        for w in (self.jw, self.sw):
+            if w is not None:
+                w.tracker.tracks = []
+        if self.jw is not None:
+            self.jw.fired = None
+            self.jw.tracker.protect = set()
+        if self.run_out:
+            self.run_out = False
+            self.ruler.reset(None)
+            self.end_hits, self.end_pending = 0, []
+
     def end_reached(self, step):
         """cm=: the end line has come to its place. A line never measured ends at once, since nothing can be said about it."""
         near = self.jw.near_now() if self.jw is not None and self.uses_laneend(step) else None
@@ -3043,6 +3080,7 @@ class CourseRunner:
                     print(f"\n[{self.idx + 1}] {reason} #{self.count} passed (ends at #{step['nth']})")
                     if self.jw is not None and step["until"] == "junction":
                         self.jw.use(self.jw.fired)      # Passed: never counted again.
+                        self.jw.tracker.protect = set()     # (No longer the one this action ends by.)
                     if self.sw is not None and step["until"] == "_stop" and self.stop_name:
                         self.sw.use(self.stop_name)
                     self.ruler.reset(None)      # The next line is a new one.
@@ -3078,7 +3116,9 @@ class CourseRunner:
                 # go() right after it goes on to the next junction instead of ending here again.
                 if self.jw is not None and shape is not None:
                     for j in self.jw.tracker.junctions(self.jw.used_ids):
-                        if j.real and min(abs(j.z_near - shape.z), abs((j.z_cross if j.z_cross is not None else 1e9) - shape.z)) <= junction_v2.GROUP_CM:
+                        if not j.real or self.jw.used(j):
+                            continue
+                        if any(abs(t.z - shape.z) <= junction_v2.GROUP_CM for t in j.tracks):     # Its ends or line across.
                             self.jw.use(j)
                             break
             if step["until"] == "junction" and (self.run_out or self.count >= (step.get("nth") or 1)):
@@ -3220,7 +3260,7 @@ class Recorder:
     JPEGs are written on a separate thread so the drive loop does not wait. close() finishes whatever is left.
     """
 
-    def __init__(self, base_speed=None, settings=(), start=1):
+    def __init__(self, base_speed=None, settings=(), start=1, drive=True):
         self.dir = Path(__file__).with_name("runs") / time.strftime("%Y%m%d-%H%M%S")
         self.dir.mkdir(parents=True)
         if PERSON_ON and PERSON_FILE.exists():      # Replaying this run later needs the figure registered on the day.
@@ -3236,6 +3276,7 @@ class Recorder:
         shutil.copy(Path(__file__).with_name("course.py"), self.dir / "course.py")      # And the course as it was.
         (self.dir / "run.json").write_text(json.dumps({
             "base_speed": base_speed, "set": list(settings), "start": start,     # (replay starts where the drive did)
+            "drive": drive,         # (motor on: a replay of a steering-only run runs as one)
             "lane_follow_md5": hashlib.md5(Path(__file__).read_bytes()).hexdigest()}))
         self.log = open(self.dir / "log.csv", "w")
         # t: the course clock (a button pause left out, as the drive counted it). obs: the distance sensor (1 something
@@ -3492,12 +3533,9 @@ class Driver:
                 del self.history[len(self.history) - used:]   # That stretch is behind the car now.
                 print(f"\n[back-up done] {'lane found again' if found else 'not found'} ({elapsed:.1f}s)")
                 # Reversing is counted only roughly (it needs more command than driving forward): shapes tracked before it
-                # would come back at the wrong distance and stand in for the real ones. They are read afresh.
-                # (The junction this action already counted is kept: its end is what the action stops by.)
-                keep = set(course.jw.fired.ids) if course.jw is not None and course.jw.fired is not None else set()
-                for w in (course.jw, course.sw):
-                    if w is not None:
-                        w.tracker.tracks = [t for t in w.tracker.tracks if t.id in keep and w is course.jw]
+                # would come back at the wrong distance and stand in for the real ones. They are read afresh, and a
+                # junction this action had already counted is looked for again (it is found again in view).
+                course.forget_shapes()
                 self.back = None
                 return steer
             back["used_at"] = sum(1 for t_end, _ in back["plan"] if t_end <= elapsed)
@@ -3927,8 +3965,9 @@ class Driver:
                 self.odo.correct(watch.tracker.ratio)      # Last frame's lines: the real distance (read once, then gone).
             if watch is not None:
                 watch.tracker.ratio = None
-            # Standing for the LEGO figure, or the motor off (steering only): not driving.
-            cmd = 0.0 if course.paused or not self.motor_on else self.last_cmd
+            # Standing for the LEGO figure: not driving. (With the motor off, aicar view, the car is pushed by hand: the
+            # commanded distance stands in for it, and the learned scale follows the hand.)
+            cmd = 0.0 if course.paused else self.last_cmd
             # A speed measured on a line is for the command it was measured at: scaled to this one (slow= changes it).
             # Only the junction's own lane end gives a speed worth blending in (a line across, a curve or a stripe can read
             # 3-10 cm/s), and only a reading above END_MIN_SPEED.
@@ -4294,7 +4333,7 @@ def main():
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--drive", action="store_true", help="drive the motor (otherwise steering only)")
-    ap.add_argument("--speed", type=float, default=BASE_SPEED)
+    ap.add_argument("--speed", type=speed_arg, default=BASE_SPEED)
     ap.add_argument("--start", type=int, default=1, help="COURSE step to start from")
     ap.add_argument("--record", action="store_true", help="save frames and the log in runs/")
     ap.add_argument("--port", type=int, default=8000)
@@ -4398,7 +4437,7 @@ def main():
         pauses = any(s["until"] == "enter" for s in driver.course.course)
         # Only a course with next() sends keys to the program, so other drives keep the page's own keys.
         stream = None if args.no_stream else Stream(args.port, "AICAR drive", "Enter next step (next)" if pauses else None)
-        rec = Recorder(args.speed, args.set, args.start) if args.record else None
+        rec = Recorder(args.speed, args.set, args.start, args.drive) if args.record else None
     except SystemExit as e:
         refuse(str(e))
     except (ValueError, OSError, RuntimeError) as e:    # A bad course value, the camera or the motor not there: say why, release the rest.
@@ -4443,6 +4482,15 @@ def main():
             # them), so every frame can go. If nobody is watching, it costs nothing.
             show = stream is not None and stream.watching
             view_frame = show and frames % VIEW_EVERY == 0     # Driving: the view on every other frame keeps the loop fast.
+            if ctl and getattr(button, "error", None) is not None and ctl.state == RUN:
+                # The button stopped working (its reader gave up): nothing could pause or stop the car any more, so it
+                # stops here. Ctrl+C, aicar stop or the power switch end the program.
+                ctl.state = PAUSE
+                watchdog.drive(0)
+                paused_at = now if paused_at is None else paused_at
+                driver.hold_banner = ("BUTTON FAULT - STOPPED", (40, 40, 200))
+                print(f"\n[button] the button stopped working ({button.error}): stopped. Ctrl+C or aicar stop to end", flush=True)
+                button.error = False     # Said once (False: handled, still not None).
             if ctl:
                 for ev in button.take():
                     if sweep and ev in ("down", "tap"):
@@ -4461,7 +4509,8 @@ def main():
                             led.set_state(WAIT)
                         print(f"\n[button] {ev} -> steering check cancelled: {NAMES[ctl.state]}", flush=True)
                         continue
-                    if ev == "down" and ctl.state == RUN and not sweep and driver.course.waiting_enter():
+                    if ev == "down" and ctl.state == RUN and not sweep and driver.course.waiting_enter() \
+                            and getattr(driver.course, "stopped", lambda t: True)(now):     # (Only a standing step: on a moving one the press stops.)
                         # next(): the button is the Enter key, so the course goes on with no laptop. Its release does nothing more.
                         driver.course.press_enter()
                         ctl.swallow = True

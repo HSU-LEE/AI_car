@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _replay_common import ROOT, all_runs, far_bend, frames, setup  # noqa: E402
+from _replay_common import ROOT, RUNS, all_runs, far_bend, frames, setup  # noqa: E402
 
 
 def band_rows(lf):
@@ -168,7 +168,7 @@ def main():
         for f in args.frames:
             r, n = f.split(":")
             wanted.setdefault(r, set()).add(int(n))
-    runs = [ROOT / "runs" / r for r in (wanted or args.runs or [])] or all_runs()
+    runs = [RUNS / r for r in (wanted or args.runs or [])] or all_runs()      # (AICAR_RUNS respected, as the others do)
     jobs = [(str(r), args.code, args.out, wanted.get(Path(r).name) if wanted else None, args.top, args.thr, args.set, args.by) for r in runs]
     with mp.get_context("spawn").Pool(args.jobs, maxtasksperchild=1) as pool:
         for name, n, n_bad, picked in pool.imap_unordered(work, jobs):

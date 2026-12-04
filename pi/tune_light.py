@@ -41,6 +41,9 @@ def lamp_hsv(frame):
 
 def main():
     print(__doc__)
+    if lf.LIGHT_MODEL is not None:      # Registered colours are found by their registration, not by these numbers.
+        print(f"  [note] A traffic light is registered ({', '.join(sorted(lf.LIGHT_MODEL.colors()))}): those colours use their "
+              "registered lamp, so these thresholds change only colours not registered. Register again (aicar light) instead.\n")
     cam = lf.open_camera()
     stream = lf.Stream(8000, "AICAR traffic light", "w/s saturation · e/d brightness · r/f size · Enter twice save · q twice quit without saving", confirm="\nq")
     traffic = lf.TrafficLight()
