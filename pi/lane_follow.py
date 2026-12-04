@@ -253,6 +253,9 @@ LANEEND_BEND_PX = 15.0  # The other line that far off its straight path, the sam
 LANEEND_BEND_GROW = 10.0    # Or bending away that much more over those rows. Measured: curves 16-36 px, side roads under 5 px.
 LANEEND_CURVE_HOLD = 0.6    # The other line out of sight just after a curve was seen: still the curve for this long (s).
 LANEEND_CURVE = 0.35    # Above its end, line pixels this close to where it would go on (in lane widths) mean it bends on: a curve, not an end.
+PASSED_AT_START_CM = 5.0    # A junction whose near edge is nearer than this (or behind the car front) when an until="junction"
+                            # action starts is being driven through, from the action before: not counted. Recording
+                            # 20261204-184313 (follow(4) then go()): its lane end at the car front ended go() 0.5 s in.
 CROSSED_FLICKER = 2     # pass_crosswalk: a crosswalk seen again for up to this many frames in a row (a reflection) keeps "passed" counting.
 LANEEND_MAX_SEC = None  # (None: no limit.) The last distance takes at most this long. It starts as soon as the line end is confirmed, as far off as that is.
 END_MAX_SEC = None      # (None: no limit.) cm=: the last distance takes at most this long. It is bounded because lost-lane back-up is off during it.
@@ -2731,6 +2734,13 @@ class CourseRunner:
             self.cross_until_s = (self.jw.s + far + CROSS_PAST_CM if far is not None and self.jw.s is not None and st is not None
                                   and st["do"] == "straight" and st["until"] == "lane" else None)
             self.jw_ended = False
+            if st is not None and st["until"] == "junction":
+                # A junction the car already drove into during the last action (follow(4) over a side road) is not the
+                # one ahead: its near edge is behind the car front, so it would end this action at once.
+                for j in self.jw.tracker.junctions(self.jw.used_ids):
+                    if j.real and j.z_near < PASSED_AT_START_CM and not self.jw.used(j):
+                        self.jw.used_ids |= j.ids
+                        self.jw.ghosts.append(j.z_near)
         if getattr(self, "sw", None) is not None:
             self.sw.begin()
         st = self.step()
@@ -3549,14 +3559,14 @@ class Background:
 class Driver:
     """One camera frame to (steering angle, speed). Real driving (main) and replays use this."""
 
-    def __init__(self, course, start=1, base_speed=BASE_SPEED, obstacle=None, person=None, person_thread=False):
+    def __init__(self, course, start=1, base_speed=None, obstacle=None, person=None, person_thread=False):
         self.detect, self.traffic, self.steering = LaneDetector(), TrafficLight(), Steering()
         self.traffic_view = TrafficLight()      # The light shown on the web page when not waiting for green: kept apart from
                                                 # self.traffic, so watching the page cannot change what wait_green decides.
         self.course = CourseRunner(course, start)
         if XWALK_ONLY_WHEN_USED:
             self.detect.use_xwalk2 = any(st.get("until") in ("_crosswalk", "_crossed") for st in self.course.course)
-        self.base_speed = base_speed
+        self.base_speed = BASE_SPEED if base_speed is None else base_speed     # (Read now: --set and tests can change it.)
         self.obs = obstacle
         self.motor_on = True        # main sets False without --drive (steering only).
         if person is not None:

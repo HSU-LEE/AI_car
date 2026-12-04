@@ -5119,6 +5119,7 @@ def main():
     # Off on the car now (no time limits, the set speed sent as it is): the tests check these mechanisms at their former values.
     lf.STEP_MAX_SEC, lf.END_MAX_SEC, lf.LANEEND_MAX_SEC = 20, 5.0, 12.0
     lf.MOTOR_MIN, lf.MOTOR_MIN_TURN, lf.HARD_STEER_BOOST = 0.3, 0.3, 0.15
+    lf.BASE_SPEED = 0.3         # (1.0 on the car now: the tests were written for the former default.)
     # junction.py loosened for the shiny mat (20261204): the v2 tests were written for the stricter values.
     import junction as _jv2
     _jv2.CONFIRM_HITS, _jv2.RESUME_SIGHTINGS, _jv2.RESUME_NOISE = 3, 3, 0.2

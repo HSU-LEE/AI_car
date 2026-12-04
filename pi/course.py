@@ -171,7 +171,7 @@ def follow(sec=None, until=_MISSING, speed=None, **opt):
     return _auto(_step("follow", 0.0, sec, _timed_until(sec, until, "junction"), speed=speed, **opt), speed, SPEED)
 
 
-def back(sec, speed=None, angle=0):
+def back(sec, speed=1.0, angle=0):
     if sec is None or _bad_num(sec, 0, 600):
         raise ValueError(f"back(): sec must be 0 to 600 ({sec})")
     angle = _steer_angle("back", angle)
@@ -373,7 +373,7 @@ def to_end(at=0.5, slow=None, blind_sec=0.0, speed=None, shift=None, cm=10, max_
     if sec is not None and max_sec is not None:
         raise ValueError("to_end(): give sec= or max_sec=, not both")
     return _auto(follow(until="end", speed=speed, at=at, slow=slow, blind_sec=blind_sec, shift=shift, cm=cm,
-                        max_sec=max_sec if sec is None else sec, steer=steer, min_speed=min_speed), speed, 0.3 if SLOWDOWN_ON else SPEED)
+                        max_sec=max_sec if sec is None else sec, steer=steer, min_speed=min_speed), speed, SPEED)
 
 
 def go_end(cm=10, at=0.5, slow=None, speed=None, steer=None, sec=None, min_speed=None, shift=None, blind_sec=0.0):
@@ -430,7 +430,7 @@ def corner(direction, at=None, go_sec=0.5, wide=0, stop_sec=0.20, speed=None):
 
 
 def uturn(direction, at=None, blind_sec=1.5, stop_sec=0.20, speed=None):
-    turn_speed = (0.4 if SLOWDOWN_ON else SPEED) if speed is None else speed
+    turn_speed = SPEED if speed is None else speed
     return [_auto(follow(until="junction", at=at, slow=turn_speed if SLOWDOWN_ON else None, speed=speed), speed, turn_speed),
             _turn_align_stop(_turn_fn(direction), stop_sec, turn_speed, angle=None, blind_sec=blind_sec, max_sec=5, deg=180)]
 
@@ -443,11 +443,11 @@ def tl(min_sec=2.5, sec=0.50, speed=None, deg=90, align=True):
     return _cruise(_turn_align_stop(left, sec, speed, angle=TL_ANGLE, deg=deg, min_sec=min_sec, align=align), speed)
 
 
-TURN_SPEED = 0.5
+TURN_SPEED = 1.0
 TR_ANGLE = 20
 TL_ANGLE = 20
-ALIGN_SPEED = 0.4
-SETTLE_SPEED = 0.3
+ALIGN_SPEED = 1.0
+SETTLE_SPEED = 1.0
 TURN_BLIND = 1.0
 TURN_BLIND_SPEED = 0.35
 
@@ -650,9 +650,9 @@ COURSE = _flat([
     wait_green(),
     pass_crosswalk(),
     follow(1.25),
-    go(nth=2),
     go(nth=2, steer=5),
 
+    next(),
 
     finish(),
 ])
