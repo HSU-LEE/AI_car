@@ -126,8 +126,8 @@ def _auto(step, speed, default):
 
 
 def set_steer(deg=None):
-    if deg is not None and (isinstance(deg, bool) or not isinstance(deg, (int, float)) or not 0 < deg <= 90):
-        raise ValueError(f"set_steer(): deg must be more than 0 and at most 90 ({deg})")
+    if deg is not None and (isinstance(deg, bool) or not isinstance(deg, (int, float)) or not 1 <= deg <= 90):
+        raise ValueError(f"set_steer(): deg must be 1 to 90 ({deg})")
     return {"do": "set_steer", "steer": deg}
 
 

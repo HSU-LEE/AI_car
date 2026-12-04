@@ -49,13 +49,16 @@ ROAD_CM = 20.0          # The crossing road's width: a line across is its far ed
 EVENT_NEAR_CM = 17.0    # Without cm= and at=: a junction counts when its near edge is this close (where v1's band test
                         # counted it with the old camera view).
 EVENT_LEAD_CM = 25.0    # With cm=: it counts this much before the target, so the ruler measures the last part.
-BEHIND_CM = -15.0
+BEHIND_CM = -15.0       # A junction whose near edge is past the car front by more than this is behind it.
 RESUME_FROM, RESUME_TO = 2.0, 12.0  # A line starts again this far (cm) past the side road (ROAD_CM past the end),
 RESUME_SHARE = 0.4      # on at least this share of those rows, near where the line would run on.
 RESUME_RUN_CM = 5       # A line starting again past a side road of any width: paint where it would run, this many cm in a row,
 RESUME_EMPTY_CM = 9.0   # after at least this much road with no paint there (roads are 10 cm and wider; a dashed line's gaps
 RESUME_NOISE = 0.2      # and tape breaks are shorter). That stretch may have this share of noise.
-ANGLE_CM = 15.0         # The two lines' ends of one junction, approached at an angle, can lie this far apart.       # A junction whose near edge is past the car front by more than this is behind it.
+RESUME_EMPTY_FROM = 4.0 # The empty stretch is looked at from this far past the end (a lane end read a little short).
+ANGLE_CM = 15.0         # The two lines' ends of one junction, approached at an angle, can lie this far apart.
+CONFIRMED_DROP = -5     # A confirmed track is dropped once its agreement votes (one per cm) fall below this: a point that
+                        # stays at one distance from the car (the end of a line in a curve) is not on the floor.
 
 
 class Feature:
@@ -139,13 +142,14 @@ def features(det, lf):
                     cont.append(hits >= CONT_SHARE * len(above))
                 out.append(Feature("cross", z_cam + lf.LANEEND_OFFSET_CM, float((xl[r1] + xr[r1]) / 2), tuple(cont)))
     det.lane_end()
-    crosses = [f.z for f in out if f.kind == "cross"]
     for y, side in getattr(det, "ends_all", []):
         resume = False
         z = lf.floor_cm(y) + lf.LANEEND_OFFSET_CM
         # Whether the line starts again past it only matters when no line across stands a road's width past this end
         # (that already makes it a junction), so it is not looked for then.
-        if not model and not getattr(det, "crosswalk_any", False) and not any(CROSS_GAP[0] <= c - z <= CROSS_GAP[1] for c in crosses):
+        # Looked for at every lane end (also when a line across lies past it: that may be the next junction's), except
+        # where a crosswalk lies past the end: lines stop at its stripes and go on beyond them.
+        if not model and not crosswalk_past(det, lf, z):
             line = spans[0] if side == "left" else spans[1]
             resume = starts_again(det, lf, mask, line, y, top)
         out.append(Feature("end_L" if side == "left" else "end_R", z, resume=resume))
@@ -186,6 +190,15 @@ def ridge_rows(det, a, b, ys, lf):
     return np.array(out, int)
 
 
+def crosswalk_past(det, lf, z_end):
+    """Whether crosswalk stripes lie past a lane end at z_end (cm), within the side-road search."""
+    y = getattr(det, "crosswalk_y", None)
+    if y is None:
+        return False
+    z = lf.floor_cm(y) + lf.LANEEND_OFFSET_CM
+    return z_end - 2.0 <= z <= z_end + CROSS_GAP[1] + RESUME_TO
+
+
 def starts_again(det, lf, mask, line, y_end, top):
     """Whether the lane line that ends at y_end shows again a road's width farther on, where it would run (side road)."""
     z_end = lf.floor_cm(y_end)
@@ -203,7 +216,7 @@ def starts_again(det, lf, mask, line, y_end, top):
         x = int(round(line[r]))
         lo, hi = max(x - 6, 0), min(x + 7, cols_n)
         return bool(hi > lo and cs[r, hi] > cs[r, lo])
-    near = [paint(z) for z in np.arange(z_end + RESUME_FROM, z_end + RESUME_EMPTY_CM, 1.0)]
+    near = [paint(z) for z in np.arange(z_end + RESUME_EMPTY_FROM, z_end + RESUME_EMPTY_CM, 1.0)]
     near = [v for v in near if v is not None]
     if not near or sum(near) > RESUME_NOISE * len(near):
         return False
@@ -321,7 +334,7 @@ class JunctionTracker:
         for t in self.tracks:
             in_view = self.near_view <= t.z <= self.far_view
             lost = t in free and in_view and s - t.seen_s > LOSE_CM
-            if t.z < GONE_CM or (not t.confirmed and (lost or t.agree < -2)):
+            if t.z < GONE_CM or (not t.confirmed and (lost or t.agree < -2)) or t.agree < CONFIRMED_DROP:
                 continue
             keep.append(t)
         self.tracks = keep
@@ -337,19 +350,23 @@ class JunctionTracker:
             if g is not None and not any(o.id in used for o in g):
                 first = min(o.z for o in g)
                 other_side = all(o.kind != t.kind for o in g)
+                resumed = any(o.resume for o in g) or t.resume
                 # The same junction: ends close together; the other line's end of one approached at an angle; or the
                 # outer line of an L, which ends right at the line across, a road's width past the inner one.
                 at_line = any(0 <= c.z - t.z <= GROUP_CM and c.z - first >= CROSS_GAP[0] for c in crosses)
-                if (t.z - g[-1].z <= GROUP_CM or (other_side and t.z - first <= ANGLE_CM)
-                        or (other_side and at_line and t.z - first <= CROSS_GAP[1])):
+                # (Not across a line starting again: a + or a side road ends there, and the next junction's line begins.)
+                if (t.z - g[-1].z <= GROUP_CM or (other_side and not resumed and t.z - first <= ANGLE_CM)
+                        or (other_side and not resumed and at_line and t.z - first <= CROSS_GAP[1])):
                     g.append(t)
                     continue
             groups.append([t])
         for c in crosses:
             # The group of lane ends this line across lies past by a road's width (any width in CROSS_GAP), the nearest
             # before it, still without a line across and not used: it is that junction's far side.
+            # A group whose line starts again past it (a + or a side road) has no line across of its own: a line across
+            # past it is the next junction's.
             fit = [g for g in groups if all(t.kind != "cross" for t in g) and not any(t.id in used for t in g)
-                   and CROSS_GAP[0] <= c.z - min(t.z for t in g) <= CROSS_GAP[1]]
+                   and not any(t.resume for t in g) and CROSS_GAP[0] <= c.z - min(t.z for t in g) <= CROSS_GAP[1]]
             if fit:
                 max(fit, key=lambda g: min(t.z for t in g)).append(c)
             else:
@@ -435,6 +452,7 @@ class JunctionWatch:
 
 # --- Stop points by line shape (go_to) ---
 CORNER_DEG = 25.0       # A corner matches a registered one within this many degrees.
+KEEP_NEAR_CM = 10.0     # A followed stop shape this close to its stop place is kept, whatever else comes into view.
 PASSED_CM = 2.0         # A shape this far or more past its stop place is not picked for it (the car went by it).
 CONTEXT_CM = 4.0        # A registered neighbour shape is there if one of its kind sits within this of where it should.
 
@@ -509,8 +527,9 @@ class StopWatch:
         best = max(cands, key=lambda t: (self._score(t, p), -abs(t.z - p["z"]))) if cands else None
         # The one followed is kept, unless another ahead now has more of the registered shapes around it (the first
         # pick, made with few shapes in view, may have been a like shape elsewhere).
-        if held is not None and (best is None or self._score(best, p) <= self._score(held, p)):
-            return held
+        if held is not None and (best is None or self._score(best, p) <= self._score(held, p)
+                                 or held.z - p["z"] <= KEEP_NEAR_CM):
+            return held     # (Also kept once its stop is near: no switch away right before stopping.)
         if best is not None:
             self.locks[name] = best.id
         return best

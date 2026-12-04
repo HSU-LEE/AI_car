@@ -314,6 +314,9 @@ def stop_on_signals():
     signal.signal(signal.SIGHUP, stop)
 
 
+TRIM_MAX = 20.0     # Steering trim limit (deg), as tune_center.py holds it.
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "center"
     stop_on_signals()
@@ -331,13 +334,23 @@ def main():
             car.center()    # Return to center after the check.
             sleep(0.5)
         elif cmd == "drive":
+            # Both numbers given and in range, or nothing moves: an empty speed from a prompt must not shift the seconds
+            # into its place ("drive  1" would be full speed).
+            if len(sys.argv) != 4:
+                sys.exit("Usage: car.py drive <speed -1 to 1> <seconds 0 to 10>")
+            speed, sec = float(sys.argv[2]), float(sys.argv[3])
+            if not (-1 <= speed <= 1 and 0 <= sec <= 10):
+                sys.exit("Usage: car.py drive <speed -1 to 1> <seconds 0 to 10>")
             car.center()
-            car.drive(float(sys.argv[2]))
-            sleep(float(sys.argv[3]) if len(sys.argv) > 3 else 1)
+            car.drive(speed)
+            sleep(sec)
         elif cmd == "trim":
             data = load_calib()
             old = float(data.get("steer_trim", 0.0))
-            data["steer_trim"] = round(old + float(sys.argv[2]), 1)
+            want = old + float(sys.argv[2])
+            data["steer_trim"] = round(max(-TRIM_MAX, min(TRIM_MAX, want)), 1)     # Past this the servo runs into its end.
+            if data["steer_trim"] != round(want, 1):
+                print(f"trim held at {data['steer_trim']:+.1f} (limit +-{TRIM_MAX:g} deg)")
             write_json(CALIB_FILE, data)
             print(f"trim {old:+.1f} -> {data['steer_trim']:+.1f} deg saved")
             car.trim = data["steer_trim"]

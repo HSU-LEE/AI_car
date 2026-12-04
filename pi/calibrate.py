@@ -52,13 +52,18 @@ def detect_track_color(frames):
     # The floor is most of the lane region, the lines a small part: split the picture into its two brightness groups
     # (Otsu) and see which side the floor's median is on. Glare spots and a dark wall are too few to move it, and the room's
     # light does not matter (a fixed 128 misread a light floor in a dim room; the 3 % tails misread glare as the lines).
-    bright = []
+    bright, gaps = [], []
     for g in grays:
         thr, _ = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        hi, lo = g[g > thr], g[g <= thr]
         bright.append(float(np.mean(g > thr)))
+        gaps.append(float(hi.mean() - lo.mean()) if hi.size and lo.size else 0.0)
+    if float(np.median(gaps)) < COLOR_MIN_GAP:
+        return None, med        # No line in view (one even floor, or floor and glare): nothing can be said.
     return ("black" if float(np.median(bright)) > 0.5 else "white"), med
 
 
+COLOR_MIN_GAP = 40      # Gray levels between the lines and the floor for the track colour to be judged at all.
 REFLECT_RANGE = (0.2, 0.45)     # The cut is kept inside this range.
 REFLECT_MARGIN = 0.85   # With no reflection in view, the cut sits this far under the softest tape.
 
@@ -329,7 +334,8 @@ def measure_lane_end(frames, real_cm):
     distance behind the car front, so one placement measured with a tape sets every cm= on this car."""
     det = lf.LaneDetector()
     reads = []
-    for f in frames:
+    for k, f in enumerate(frames):
+        det.now = k * 0.05      # lane_end's hold times run on it (unset, one curve seen would hide every later end).
         det(f, draw=False)
         y = det.lane_end()
         if y is not None:
@@ -407,8 +413,12 @@ def main():
         print("\n[1/7] Track color ...", flush=True)
         frames = capture(cam, 5, settle=1.5)
         color, med = detect_track_color(frames)
+        if color is None:       # No line seen: the colour stays as it is, and is not saved.
+            color = lf.LINE_COLOR
+            notes.append(f"Track color: no line in view, kept {color} (place the car between its lane lines and run again)")
+        else:
+            saved["line_color"] = color
         lf.LINE_COLOR = color
-        saved["line_color"] = color
         print(f"      floor brightness {med:.0f} -> {'black lines on a white floor' if color == 'black' else 'white lines on a black floor'}")
 
         print("[2/7] Focus ...", flush=True)
@@ -501,7 +511,11 @@ def main():
             print(f"\nNothing saved: {lf.VISION_FILE} is unchanged")
         else:
             if lf.VISION_FILE.exists():
-                shutil.copy(lf.VISION_FILE, lf.VISION_FILE.with_suffix(".json.bak"))
+                try:        # Only a file that reads well replaces the backup: a damaged one must not push out a good copy.
+                    json.loads(lf.VISION_FILE.read_text())
+                    shutil.copy(lf.VISION_FILE, lf.VISION_FILE.with_suffix(".json.bak"))
+                except (OSError, ValueError):
+                    print(f"[warning] {lf.VISION_FILE.name} does not read (damaged): the backup is kept as it was")
             lf.save_vision(**saved)
             print(f"\nSaved: {lf.VISION_FILE}  (previous: vision.json.bak)")
     print(json.dumps(saved, ensure_ascii=False))

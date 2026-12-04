@@ -227,6 +227,7 @@ LANEEND_MAX_CM = 28.0   # v1 only: the farthest it was read and confirmed with t
 END_JUMP_SHARE = 0.06       # The ruler's jump limits (-6..+3 cm) widen by this share of the distance read (2-3 px far off).
 LANEEND_MAX_CM_V2 = 45.0    # v2: the junction is tracked from far off (up to the ROI top, view_far_cm(): about 80 cm now), so
                             # cm= up to this works.
+STOP_JUNCTION_CM = 30.0     # go_to() stopped: a junction whose near edge is this close is the one it stopped at (used).
 STOP_SLIDE_SEC = 0.18   # cm= before a stop: the car slides about this long at its speed after the motor stops (measured 3.4 cm
                         # at 18.7 cm/s), so the action ends that much earlier and the car comes to rest at cm=.
 LANEEND_LINE_GAP = 20.0 # When no line end is found, it is taken this far before the line across (cm), unless the two were seen together and
@@ -3068,6 +3069,12 @@ class CourseRunner:
                 self.jw_ended = True
             if self.sw is not None and step["until"] == "_stop" and self.stop_name:
                 self.sw.use(self.stop_name)     # Stopped by it: a later go_to() goes on to the next one.
+                # The junction the car stopped at (a stop point is usually one of its shapes) is used too, so a go() right
+                # after it goes on to the next junction instead of ending here again.
+                if self.jw is not None:
+                    j = self.jw.candidate()
+                    if j is not None and j.z_near <= STOP_JUNCTION_CM:
+                        self.jw.use(j)
             if step["until"] == "junction" and (self.run_out or self.count >= (step.get("nth") or 1)):
                 self.junc_used = True       # Ended on the line: it is still in front of (or under) the car.
             elif step["do"] in ("follow", "straight", "left", "right"):
@@ -3462,6 +3469,11 @@ class Driver:
                 used = sum(1 for t_end, _ in back["plan"] if t_end <= elapsed) if not found else back["used_at"]
                 del self.history[len(self.history) - used:]   # That stretch is behind the car now.
                 print(f"\n[back-up done] {'lane found again' if found else 'not found'} ({elapsed:.1f}s)")
+                # Reversing is counted only roughly (it needs more command than driving forward): shapes tracked before it
+                # would come back at the wrong distance and stand in for the real ones. They are read afresh.
+                for w in (course.jw, course.sw):
+                    if w is not None:
+                        w.tracker.tracks = []
                 self.back = None
                 return steer
             back["used_at"] = sum(1 for t_end, _ in back["plan"] if t_end <= elapsed)
@@ -3885,7 +3897,10 @@ class Driver:
         if course.jw is not None or course.sw is not None:
             me = sys.modules[__name__]
             watch = course.jw if course.jw is not None else course.sw
-            self.odo.correct(watch.tracker.ratio if watch is not None else None)    # Last frame's lines: the real distance.
+            if watch is not None and not course.paused:
+                self.odo.correct(watch.tracker.ratio)      # Last frame's lines: the real distance (read once, then gone).
+            if watch is not None:
+                watch.tracker.ratio = None
             cmd = 0.0 if course.paused else self.last_cmd      # Standing for the LEGO figure: not driving.
             # A speed measured on a line is for the command it was measured at: scaled to this one (slow= changes it).
             # Only the junction's own lane end gives a speed worth blending in (a line across, a curve or a stripe can read

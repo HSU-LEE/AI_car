@@ -17,6 +17,7 @@ Then push the car by hand: the page shows how far each registered point still is
 A shape marked (!) is seen standing still but not as driving sees it (the reflection test drops it): pick another if you can.
 """
 import statistics
+import os
 import sys
 import termios
 import time
@@ -133,7 +134,7 @@ def main(add=False):
             if note:
                 print(f"\n  {note}")
                 note = None
-            keys = stream.read_keys(terminal=False) + (sys.stdin.read(1) if lf_select(sys.stdin) else "")
+            keys = stream.read_keys(terminal=False) + (os.read(sys.stdin.fileno(), 1).decode(errors="ignore") if lf_select(sys.stdin.fileno()) else "")
             for key in keys.lower():
                 if key.isdigit() and key != "0":
                     k = int(key) - 1

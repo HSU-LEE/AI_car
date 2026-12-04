@@ -28,7 +28,8 @@ die() { red "$*"; exit 1; }
 # --- Find the Pi ---
 is_aicar() {
     nc -z -G 1 "$1" 22 2>/dev/null &&
-        [ "$(ssh "${SSH_OPTS[@]}" -o BatchMode=yes "pi@$1" hostname 2>/dev/null)" = "aicar" ]
+        [ "$(ssh "${SSH_OPTS[@]}" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "pi@$1" hostname 2>/dev/null)" = "aicar" ]
+    # (accept-new: a Pi on a new address, after wifi-add, is found. A changed key at a known address is still refused.)
 }
 
 find_host() {
@@ -37,8 +38,12 @@ find_host() {
     for h in ${AICAR_HOST:-} $(cat "$STATE/host" 2>/dev/null) 192.168.0.38 10.42.0.1; do
         if is_aicar "$h"; then echo "$h" > "$STATE/host"; echo "$h"; return 0; fi
     done
-    local ip prefix
-    ip=$(ipconfig getifaddr en0 2>/dev/null) || return 1
+    local ip prefix iface
+    # This network: the interface of the default route (Wi-Fi is not always en0), else en0 / en1.
+    for iface in $(route -n get default 2>/dev/null | awk '/interface:/ {print $2}') en0 en1; do
+        ip=$(ipconfig getifaddr "$iface" 2>/dev/null) && break
+    done
+    [ -n "${ip:-}" ] || return 1
     prefix=${ip%.*}
     for h in $( (for i in $(seq 1 254); do (nc -z -G 1 "$prefix.$i" 22 2>/dev/null && echo "$prefix.$i") & done; wait) ); do
         if is_aicar "$h"; then echo "$h" > "$STATE/host"; echo "$h"; return 0; fi
@@ -49,7 +54,7 @@ find_host() {
 HOST=""
 host() {
     [ -n "$HOST" ] && return
-    HOST=$(find_host) || die "Cannot find the Pi. Check its power and the Mac Wi-Fi (home Wi-Fi or the car hotspot)."
+    HOST=$(find_host) || die "Cannot find the Pi. Check its power and the Mac Wi-Fi (home Wi-Fi or the car hotspot). After the Pi was set up again (new SD card): ssh-keygen -R <its address>"
 }
 run() { host; ssh "${SSH_OPTS[@]}" "pi@$HOST" "$@"; }            # Command that only needs output.
 run_tty() { host; ssh "${SSH_OPTS[@]}" -t "pi@$HOST" "$@"; }     # Command that needs a keyboard or Ctrl+C.
@@ -78,10 +83,10 @@ cmd_push() {
     if [ $force = 0 ] && [ -f "$STATE/last_push" ]; then
         local changed
         changed=$(diff <(sort "$STATE/last_push") <(remote_sums | sort) | awk '/^>/ {print $3}')
-        if [ -n "$changed" ]; then
-            red "Files were edited on the Pi itself: $(echo $changed)"
-            echo "  To keep the Pi side:  aicar pull-code   (bring them to the Mac, then push again)"
-            echo "  To overwrite with the Mac side: aicar push -f"
+        if [ -n "$changed" ]; then      # To stderr: callers hide push's normal output, never this.
+            red "Files were edited on the Pi itself: $(echo $changed)" >&2
+            echo "  To keep the Pi side:  aicar pull-code   (brings only those files to the Mac, then push again)" >&2
+            echo "  To overwrite with the Mac side: aicar push -f" >&2
             exit 1
         fi
     fi
@@ -90,16 +95,34 @@ cmd_push() {
                                          $1 ~ /^<f/ {print "  updated: " $2; n++}
                                          END {if (!n) print "  no changes"}'
     [ "${PIPESTATUS[0]}" = 0 ] || { red "Pi code update failed (check the connection). Driving does not start." >&2; exit 1; }
-    remote_sums > "$STATE/last_push"
+    save_sums
     green "Pi code updated ($HOST)"
+}
+
+save_sums() {
+    # The Pi's checksums after a push or pull, kept only when they came through whole: an empty record (a dropped link)
+    # would make every later push see every file as edited on the Pi.
+    local tmp="$STATE/last_push.tmp"
+    if remote_sums > "$tmp" && [ -s "$tmp" ]; then mv "$tmp" "$STATE/last_push"; else rm -f "$tmp"; fi
 }
 
 cmd_pull_code() {
     host
-    rsync -a --itemize-changes "${SYNC_EXCLUDES[@]}" -e "ssh ${SSH_OPTS[*]}" \
-        "pi@$HOST:$REMOTE/" "$CODE/" | awk '$1 ~ /^>f/ {print "  fetched: " $2; n++} END {if (!n) print "  no changes"}'
+    # Only the files edited on the Pi since the last push come over: the Mac's own edits in other files stay.
+    local list="$STATE/pull_list" changed
+    if [ -s "$STATE/last_push" ]; then
+        changed=$(diff <(sort "$STATE/last_push") <(remote_sums | sort) | awk '/^>/ {print $3}')
+        [ -n "$changed" ] || { echo "  no changes on the Pi"; return 0; }
+        printf '%s\n' $changed > "$list"
+        rsync -a --itemize-changes --files-from="$list" -e "ssh ${SSH_OPTS[*]}" \
+            "pi@$HOST:$REMOTE/" "$CODE/" | awk '$1 ~ /^>f/ {print "  fetched: " $2; n++} END {if (!n) print "  no changes"}'
+    else
+        red "No record of the last push: every code file that differs comes from the Pi (Mac edits there are replaced)"
+        rsync -a --itemize-changes "${SYNC_EXCLUDES[@]}" -e "ssh ${SSH_OPTS[*]}" \
+            "pi@$HOST:$REMOTE/" "$CODE/" | awk '$1 ~ /^>f/ {print "  fetched: " $2; n++} END {if (!n) print "  no changes"}'
+    fi
     [ "${PIPESTATUS[0]}" = 0 ] || die "Fetching the code failed (check the connection)"
-    remote_sums > "$STATE/last_push"
+    save_sums
     green "Pi code fetched into the Mac pi/ folder"
 }
 
@@ -114,7 +137,7 @@ cmd_status() {
          n=$(cat /sys/class/pwm/pwmchip0/npwm 2>/dev/null || echo 0)
          echo "Hardware PWM: $([ "$n" -ge 2 ] && echo "OK (servo GPIO18, motor GPIO13)" || echo "MISSING: servo jitters and motor speed wavers. config.txt needs dtoverlay=pwm-2chan,pin=18,func=2,pin2=13,func2=4")"
          echo "Camera: $(rpicam-hello --list-cameras 2>/dev/null | sed -n "s/^0 : \([^ ]*\).*/\1/p" | grep . || echo "NOT FOUND (check the ribbon cable)")"
-         p=$(pgrep -af "python.*(lane_follow|drive_keys|tune_|car\.py)" | grep -v pgrep | sed "s#.*/python ##")
+         p=$(pgrep -af "python.*(lane_follow|drive_keys|tune_|car\.py|camera_view|calibrate|frame_timing|gap_probe|start_button)" | grep -v pgrep | sed "s#.*/python ##")
          echo "Running: ${p:-none}"'
     # Whether the Pi runs the code in the Mac pi/ folder (same file list and contents).
     local mine theirs
@@ -343,7 +366,8 @@ ensure_mac_venv() {
 }
 
 cmd_replay() {
-    local name="${1:-latest}"; shift || true
+    local name="${1:-latest}"
+    case "$name" in --*) name=latest ;; *) shift || true ;; esac     # replay --set K=V: the latest one.
     if [ "$name" = latest ]; then
         # The Pi's newest, or with no Pi around, the newest copy on this Mac.
         name=$(latest_run 2>/dev/null) || name=""
@@ -371,7 +395,8 @@ cmd_snap() {
     local name="snap-$(date +%Y%m%d-%H%M%S).jpg"
     run "$(in_dir "$PY snap.py /tmp/$name")" | grep -v -E 'INFO|WARN|^\[' ||
         die "Photo failed (if a drive program has the camera, aicar stop first)"
-    scp -q "${SSH_OPTS[@]}" "pi@$HOST:/tmp/$name" "$SNAPS/$name" && run "rm -f /tmp/$name" && open "$SNAPS/$name"
+    scp -q "${SSH_OPTS[@]}" "pi@$HOST:/tmp/$name" "$SNAPS/$name" || die "Copying the photo failed (check the connection)"
+    run "rm -f /tmp/$name"; open "$SNAPS/$name"
     green "Saved: $SNAPS/$name"
 }
 
@@ -423,7 +448,7 @@ cmd_landmark() {
             read -r -n 1 -p "Continue? [y/n]: " key; echo
             [ "$key" = y ] || [ "$key" = Y ] || { echo "Cancelled"; return; } ;;
         add|--add) mode="--add" ;;
-        *) die "Usage: aicar $kind [new|add]" ;;
+        *) die "Usage: aicar $([ "$kind" = stop ] && echo stoppoint || echo "$kind") [new|add]" ;;
     esac
     run "$DRIVING" && die "A drive has the camera. aicar stop first"
     cmd_push >/dev/null || exit 1
@@ -433,12 +458,14 @@ cmd_landmark() {
 }
 
 cmd_calibrate() {
-    # Venue calibration: track color, focus, exposure, lane width, horizon, and camera center.
+    # Venue calibration: track color, exposure, lane width, horizon, and camera center (focus stays fixed).
     # Saved to vision.json on the Pi.
     run "$DRIVING" && die "A drive has the camera. aicar stop first"
     cmd_push || exit 1
     run "bash ~/$REMOTE/stop_all.sh" >/dev/null     # Free the camera if Live View or another program has it.
+    run "rm -f ~/$REMOTE/calib_view.jpg"       # Only a picture this run made is shown (--end makes none).
     run_tty "$(in_dir "$PY calibrate.py $*")" || die "Calibration failed"
+    run "test -f ~/$REMOTE/calib_view.jpg" || return 0
     local name="calib-$(date +%Y%m%d-%H%M%S).jpg"
     scp -q "${SSH_OPTS[@]}" "pi@$HOST:$REMOTE/calib_view.jpg" "$SNAPS/$name" && open "$SNAPS/$name" &&
         echo "Result view: $SNAPS/$name"
@@ -447,6 +474,7 @@ cmd_calibrate() {
 # --- Driving ---
 cmd_stop() {
     run "bash ~/$REMOTE/stop_all.sh"
+    [ $? != 255 ] || die "The stop did not reach the Pi (connection lost). Try again, or switch the car off."
 }
 
 # Shell test, run on the Pi, for whether autonomous driving is already going. Sets $p to the pid.
@@ -476,6 +504,16 @@ autonomous() {
          echo \$! > drive.pid"
     open_stream
     cmd_log
+}
+
+is_num() {     # is_num value lo hi: a plain number (no empty, no letters) within lo..hi.
+    [[ "${1:-}" =~ ^-?[0-9]+(\.[0-9]+)?$|^-?\.[0-9]+$ ]] || return 1
+    awk -v v="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v + 0 >= lo + 0 && v + 0 <= hi + 0) }'
+}
+
+not_driving() {     # Manual control and tuning share the motor and servo with a drive: never both at once.
+    run "$DRIVING" && die "A drive is running (or the autostart drive waits for the button). aicar stop first"
+    return 0
 }
 
 cmd_log() {
@@ -579,7 +617,8 @@ AICAR commands  (in a Mac terminal: aicar <command>)
 
 [autonomous]  (opens the detection view in the browser, Ctrl+C stops. The car keeps driving if the Mac disconnects)
   view [options]         lane detection + steering only (motor off). Push the car by hand to check
-  go [speed] [options]   drive (for example aicar go 0.3)
+  go [speed] [options]   drive (for example aicar go 0.3). The speed is for straight/turn steps only: lane
+                         following (follow, go, to_junction ...) runs at course.py's SPEED or set_speed()
       options: --start N            start from step N of course.py
                --record             record to runs/
                --set KP=1.8 KH=1.0  change settings for this run only
@@ -662,11 +701,16 @@ case "$cmd" in
     fast-boot)   cmd_push && run_tty "bash ~/$REMOTE/fast_boot.sh ${1:-}" ;;
     shutdown)    run "sudo shutdown -h now" 2>/dev/null; green "Shutting the Pi down. Unplug the power once the green LED is off." ;;
 
-    drive-keys)  cmd_push && run_tty "$(in_dir "$PY drive_keys.py ${1:+--max-speed $1}")" ;;
-    center)      run "$(in_dir "$PY car.py center")" ;;
-    steer)       [ $# -ge 1 ] || die "Usage: aicar steer <angle>"; run "$(in_dir "$PY car.py steer $1")" ;;
-    drive)       [ $# -ge 1 ] || die "Usage: aicar drive <speed> [seconds]"; run "$(in_dir "$PY car.py drive $1 ${2:-1}")" ;;
-    test)        run "$(in_dir "$PY car.py test")" ;;
+    drive-keys)  not_driving; [ -z "${1:-}" ] || is_num "$1" 0 1 || die "Usage: aicar drive-keys [max speed 0 to 1]"
+                 cmd_push && run_tty "$(in_dir "$PY drive_keys.py ${1:+--max-speed $1}")" ;;
+    center)      not_driving; run_tty "$(in_dir "$PY car.py center")" ;;
+    steer)       is_num "${1:-}" -90 90 || die "Usage: aicar steer <angle -90 to 90>"
+                 not_driving; run_tty "$(in_dir "$PY car.py steer $1")" ;;
+    drive)       # An empty or wrong speed must never reach the Pi: "car.py drive  1" would read the seconds as full speed.
+                 is_num "${1:-}" -1 1 || die "Usage: aicar drive <speed -1 to 1> [seconds 0 to 10]"
+                 [ -z "${2:-}" ] || is_num "$2" 0 10 || die "Usage: aicar drive <speed -1 to 1> [seconds 0 to 10]"
+                 not_driving; run_tty "$(in_dir "$PY car.py drive $1 ${2:-1}")" ;;     # A terminal: Ctrl+C stops it on the Pi.
+    test)        not_driving; run_tty "$(in_dir "$PY car.py test")" ;;
     stop)        cmd_stop ;;
 
     view)        autonomous "" "$@" ;;
@@ -676,10 +720,11 @@ case "$cmd" in
 
     config)      cmd_config ;;
     track)       cmd_track "$@" ;;
-    tune-center) cmd_push && run_tty "$(in_dir "$PY tune_center.py")" ;;
-    trim)        [ $# -ge 1 ] || die "Usage: aicar trim <degrees>"; run "$(in_dir "$PY car.py trim $1")" ;;
-    tune-white)  cmd_push && open_stream && run_tty "$(in_dir "$PY tune_white.py")" ;;
-    tune-light)  cmd_push && open_stream && run_tty "$(in_dir "$PY tune_light.py")" ;;
+    tune-center) not_driving; cmd_push && run_tty "$(in_dir "$PY tune_center.py")" ;;
+    trim)        is_num "${1:-}" -20 20 || die "Usage: aicar trim <degrees -20 to 20> (added to the saved trim, which stays within -20 to 20)"
+                 not_driving; run_tty "$(in_dir "$PY car.py trim $1")" ;;
+    tune-white)  not_driving; cmd_push && open_stream && run_tty "$(in_dir "$PY tune_white.py")" ;;
+    tune-light)  not_driving; cmd_push && open_stream && run_tty "$(in_dir "$PY tune_light.py")" ;;
     person)      cmd_person "$@" ;;
     light)       cmd_landmark light "$@" ;;
     crosswalk)   cmd_landmark crosswalk "$@" ;;

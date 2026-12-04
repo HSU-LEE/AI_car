@@ -374,7 +374,7 @@
       "doc": "교차로선까지 가서 정면으로 건넙니다. line=\"crosswalk\"면 횡단보도를 건넙니다.",
       "params": {
         "line": "\"junction\"(교차로선) 또는 \"crosswalk\"(횡단보도)",
-        "approach": "False는 이미 선 앞에 서 있을 때 씁니다."
+        "approach": "False는 이미 선 앞에 서 있을 때 씁니다. 기본(True)은 교차로까지 가는 단계가 들어 있으니, 앞에 to_junction()이나 go()를 따로 쓰면 그다음 교차로를 건넙니다."
       },
       "examples": [
         "cross()",

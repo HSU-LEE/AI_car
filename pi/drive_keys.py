@@ -6,15 +6,22 @@
   c         Center the steering
   q         Quit
 
+Moving with no key for IDLE_STOP_SEC (3 s) stops the car: a Wi-Fi link that dies without closing leaves the Pi
+waiting for keys that never come. Press w (or s) again to go on.
+
 Steering uses car.py STEER_LIMIT and the center trim in calib.json.
 """
 import argparse
+import os
 import select
 import sys
 import termios
+import time
 import tty
 
 from car import STEER_LIMIT, Car, stop_on_signals
+
+IDLE_STOP_SEC = 3.0     # Moving with no key for this long: stop (see the notes above).
 
 
 
@@ -28,17 +35,24 @@ def main():
     car = Car()
     car.center()
     speed, angle = 0.0, 0.0
+    last_key = time.monotonic()
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     tty.setcbreak(fd)
     try:
         while True:
             print(f"\rspeed {speed:+.1f}  steer {angle:+3.0f} deg   ", end="", flush=True)
-            if not select.select([sys.stdin], [], [], 0.1)[0]:
+            if not select.select([fd], [], [], 0.1)[0]:
+                if speed != 0.0 and time.monotonic() - last_key > IDLE_STOP_SEC:
+                    speed = 0.0
+                    car.drive(0.0)
+                    print(f"\n  no key for {IDLE_STOP_SEC:g} s: stopped (w / s to go on)")
                 continue
-            key = sys.stdin.read(1)
-            if key == "":       # The terminal is gone (ssh dropped): nobody can steer or stop it any more.
+            data = os.read(fd, 1)       # One byte from the terminal itself: Python's own buffer would hold a second key back.
+            if not data:        # The terminal is gone (ssh dropped): nobody can steer or stop it any more.
                 break
+            key = data.decode(errors="ignore")
+            last_key = time.monotonic()
             if key == "w":
                 speed = min(args.max_speed, round(speed + 0.1, 1))
             elif key == "s":

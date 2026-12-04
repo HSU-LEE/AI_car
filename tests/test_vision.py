@@ -4995,6 +4995,30 @@ def test_v2_paths():
               abs(np.mean(last) - 0.75) < 0.03 and max(last) - min(last) < 0.08, (round(float(np.mean(last)), 3), round(max(last) - min(last), 3)))
 
 
+def test_close_junctions():
+    print("\n[v2: a + (lines start again) followed closely by a T stay two junctions; a still point is dropped]")
+    import junction as J
+    tr = J.JunctionTracker()
+    s_cm = 0.0
+    for k in range(8):      # A + at 30 (both lines start again past it), a T 25 cm later with its line across at 70.
+        z = -s_cm
+        tr.update([J.Feature("end_L", 30.0 + z, resume=True), J.Feature("end_R", 30.0 + z, resume=True),
+                   J.Feature("end_L", 55.0 + z), J.Feature("end_R", 55.0 + z), J.Feature("cross", 70.0 + z)], s_cm)
+        s_cm += 1.5
+    js = [(j.type, round(j.z_near, 1), j.z_cross is not None) for j in tr.junctions() if j.real]
+    check("a + and the T after it: two real junctions, the line across with the T", len(js) == 2 and js[0][0] == "plus"
+          and not js[0][2] and js[1][0] == "T" and js[1][2], js)
+    tr = J.JunctionTracker()
+    s_cm = 0.0
+    for k in range(40):     # Comes closer at first (confirmed), then stays at 35 cm from the car (a line's end in a curve).
+        z = max(45.0 - s_cm, 35.0)
+        tr.update([J.Feature("end_R", z)], s_cm)
+        s_cm += 1.5
+    check("a lane end that stays at one distance from the car is dropped, though it was confirmed (and never confirms again)",
+          not any(t.confirmed for t in tr.tracks),
+          [(t.z, t.agree, t.confirmed) for t in tr.tracks])
+
+
 def test_stop_slide():
     print("\n[cm= before a stop: ends earlier by the car's slide]")
     import course as cs
@@ -5055,7 +5079,7 @@ def main():
     lf.STOP_SLIDE_SEC = 0.0     # The fake car stops dead: the end points below are checked without the real car's slide.
     for t in (test_corrections, test_junction_lost, test_laneend, test_end_cm, test_gap_tip, test_end_ruler, test_align_steer, test_key_inbox, test_key_route, test_web_view, test_red_search, test_tools_read_web_keys, test_saved_with_run, test_fast_math, test_lane, test_gap, test_mat_mask, test_crosswalk, test_track_color,
               test_traffic_light, test_course_logic, test_calibration, test_motor, test_turn_align_stop, test_blind_and_bundles, test_lost_and_far, test_stripes_and_crossing,
-              test_driver_smoke, test_person_detect, test_person_near_decoys, test_person_look, test_person_photos, test_person_any, test_person_in_lane, test_next, test_speed_constant, test_person_stop, test_end_watch, test_set_speed, test_set_steer, test_reflections, test_glare_motion, test_landmarks, test_line_and_stop_points, test_stop_point_details, test_no_slowdown, test_random_courses, test_same_on_every_platform, test_go_dis, test_drive_log, test_safe_settings, test_start_checks, test_lane_track, test_lane_model_locked, test_junction_assist, test_lane_end_continues, test_lane_end_other_side, test_assist_fault, test_confirm_jump, test_calibrate_end, test_lane_pairs, test_web_dashboard, test_go_end_and_gap_hold, test_sharp_bend, test_junction_point, test_course_end_stops, test_drive_fixes, test_start_button, test_end_timing, test_fast_paths, test_junction_v2, test_road_width, test_v2_paths, test_stop_slide, test_terminal_enter, test_course_docs):
+              test_driver_smoke, test_person_detect, test_person_near_decoys, test_person_look, test_person_photos, test_person_any, test_person_in_lane, test_next, test_speed_constant, test_person_stop, test_end_watch, test_set_speed, test_set_steer, test_reflections, test_glare_motion, test_landmarks, test_line_and_stop_points, test_stop_point_details, test_no_slowdown, test_random_courses, test_same_on_every_platform, test_go_dis, test_drive_log, test_safe_settings, test_start_checks, test_lane_track, test_lane_model_locked, test_junction_assist, test_lane_end_continues, test_lane_end_other_side, test_assist_fault, test_confirm_jump, test_calibrate_end, test_lane_pairs, test_web_dashboard, test_go_end_and_gap_hold, test_sharp_bend, test_junction_point, test_course_end_stops, test_drive_fixes, test_start_button, test_end_timing, test_fast_paths, test_junction_v2, test_road_width, test_v2_paths, test_close_junctions, test_stop_slide, test_terminal_enter, test_course_docs):
         t()
     passed = sum(results)
     print(f"\n{passed}/{len(results)} passed")

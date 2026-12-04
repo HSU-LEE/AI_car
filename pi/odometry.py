@@ -45,6 +45,7 @@ class Odometer:
             v1 = self.coast_v * (self.coast_left - used) / total
             slide = (v0 + v1) / 2 * used
             self.coast_left -= used
+            self.raw += slide / max(self.scale, 1e-6)     # The slide is real driving: in raw too, so the scale stays unbiased.
         elif cmd != 0:
             self.coast_left = 0.0
         self.speed = speed

@@ -7,6 +7,7 @@ import collections
 import hmac
 import json
 import secrets
+import os
 import select
 import sys
 import threading
@@ -188,8 +189,8 @@ class Stream:
     def read_keys(self, terminal=True):
         """Keys pressed since the last call: on the web page, then in the terminal the program was started from."""
         keys = self.keys.take()
-        if terminal and select.select([sys.stdin], [], [], 0)[0]:
-            keys += sys.stdin.read(1)
+        if terminal and select.select([sys.stdin.fileno()], [], [], 0)[0]:
+            keys += os.read(sys.stdin.fileno(), 1).decode(errors="ignore")     # The terminal's own byte (no Python buffer).
         return keys
 
     def read_box(self):

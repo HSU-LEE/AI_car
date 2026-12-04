@@ -776,15 +776,23 @@ class PersonDetector:
 
     # --- Saved File ---
     def save(self, path=PERSON_FILE):
+        # The new photos go into a folder of their own first and replace the old one in one rename, right before the
+        # file that names them: power lost on the way leaves the old photos with the old file, or the new with the new.
         folder = Path(path).with_name(PHOTO_DIR)
-        shutil.rmtree(folder, ignore_errors=True)
-        folder.mkdir()
+        new, old = folder.with_name(PHOTO_DIR + ".new"), folder.with_name(PHOTO_DIR + ".old")
+        shutil.rmtree(new, ignore_errors=True)
+        new.mkdir()
         for i, (view, photo) in enumerate(zip(self.views, self.photos)):
             view.pop("photo", None)
             if photo is not None and photo.size:
                 view["photo"] = f"{i:03d}.jpg"
-                cv2.imwrite(str(folder / view["photo"]), photo, [cv2.IMWRITE_JPEG_QUALITY, 100, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
+                cv2.imwrite(str(new / view["photo"]), photo, [cv2.IMWRITE_JPEG_QUALITY, 100, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
+        shutil.rmtree(old, ignore_errors=True)
+        if folder.exists():
+            folder.rename(old)
+        new.rename(folder)
         write_json(path, {"rule": RULE, "match": self.match, "shape": self.shape, "views": self.views, "background": self.background.tolist()})
+        shutil.rmtree(old, ignore_errors=True)
 
     @classmethod
     def load(cls, horizon, path=PERSON_FILE):

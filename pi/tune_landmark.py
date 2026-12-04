@@ -18,6 +18,7 @@ Left: camera with what is found now. Right: the registered views so far.
 """
 import argparse
 import select
+import os
 import sys
 import termios
 import tty
@@ -227,7 +228,7 @@ def main():
                     if sample:
                         model.samples.append(sample)
                         note = f"Added: {note}"
-            for key in stream.read_keys(terminal=False).lower() + (sys.stdin.read(1).lower() if select.select([sys.stdin], [], [], 0)[0] else ""):
+            for key in stream.read_keys(terminal=False).lower() + (os.read(sys.stdin.fileno(), 1).decode(errors="ignore").lower() if select.select([sys.stdin.fileno()], [], [], 0)[0] else ""):
                 if key == "u":
                     if kind in ("light", "line") and model.samples:
                         model.samples.pop()
