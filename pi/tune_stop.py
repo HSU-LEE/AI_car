@@ -16,19 +16,19 @@ are kept with it, so a like shape elsewhere is not taken for it.
 Then push the car by hand: the page shows how far each registered point still is, and STOP HERE at its place.
 A shape marked (!) is seen standing still but not as driving sees it (the reflection test drops it, when that runs: white
 lines): pick another if you can.
+In the terminal a key counts once Enter is pressed (several keys on one line work too; Enter alone is Enter).
 """
 import statistics
-import os
 import sys
 import termios
 import time
-import tty
 
 import cv2
 
 import junction
 import landmarks
 import lane_follow as lf
+from web_view import terminal_lines
 
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 VIEW_FRAMES = 5         # Frames a pick is measured over (median distance), with the car standing still.
@@ -92,7 +92,7 @@ def main(add=False):
     drive_det = lf.LaneDetector()       # As driving sees it (reflection test on): a shape only the still view finds is marked.
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
-    tty.setcbreak(fd)
+    # (The terminal stays in its line mode: a key counts once Enter is pressed.)
     note, listed = None, []
     try:
         while True:
@@ -137,7 +137,7 @@ def main(add=False):
             if note:
                 print(f"\n  {note}")
                 note = None
-            keys = stream.read_keys(terminal=False) + (os.read(sys.stdin.fileno(), 1).decode(errors="ignore") if lf_select(sys.stdin.fileno()) else "")
+            keys = stream.read_keys(terminal=False) + terminal_lines(sys.stdin.fileno())
             for key in keys.lower():
                 if key.isdigit() and key != "0":
                     k = int(key) - 1
@@ -183,11 +183,6 @@ def main(add=False):
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         cam.stop()
-
-
-def lf_select(stream):
-    import select
-    return bool(select.select([stream], [], [], 0)[0])
 
 
 if __name__ == "__main__":

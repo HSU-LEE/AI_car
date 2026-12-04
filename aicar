@@ -72,6 +72,7 @@ host() {
 run() { host; ssh "${SSH_OPTS[@]}" "pi@$HOST" "$@"; }            # Command that only needs output.
 run_tty() { host; ssh "${SSH_OPTS[@]}" -t "pi@$HOST" "$@"; }     # Command that needs a keyboard or Ctrl+C.
 in_dir() { echo "cd ~/$REMOTE && $*"; }
+is_yes() { case "${1//[[:space:]]/}" in y|Y|yes|YES|Yes|ㅛ|ㅛㄷㄴ) return 0 ;; *) return 1 ;; esac; }   # (ㅛ: y typed with the Korean layout on.)
 
 open_stream() {
     # Wait until the view server is up (30s), then open the browser.
@@ -407,7 +408,7 @@ cmd_clean_runs() {
     echo "Recordings to delete on the Pi ($(echo "$list" | wc -l | tr -d ' '), the last ${keep} are kept):"
     echo "$list" | sed 's/^/  /'
     read -r -p "Delete them? Copies fetched to the Mac are not deleted [y/N] " yn
-    [ "$yn" = y ] || [ "$yn" = Y ] || { echo "Cancelled"; return; }
+    is_yes "$yn" || { echo "Cancelled"; return; }
     run "cd ~/$REMOTE/runs && rm -rf $(echo $list)" && green "Deleted"
 }
 
@@ -429,15 +430,15 @@ cmd_person() {
         echo "  1) new        replace the saved figure"
         echo "  2) add        add views to the saved figure"
         echo
-        read -r -n 1 -p "Choose [1/2, other key = cancel]: " key; echo
+        read -r -p "Choose [1/2, then Enter; anything else = cancel]: " key; key="${key//[[:space:]]/}"
         case "$key" in 1) mode=new ;; 2) mode=add ;; *) echo "Cancelled"; return ;; esac
     fi
     case "$mode" in
         new)
             mode=""
             echo "Warning: the saved figure and its photos will be deleted and replaced."
-            read -r -n 1 -p "Continue? [y/n]: " key; echo
-            [ "$key" = y ] || [ "$key" = Y ] || { echo "Cancelled"; return; } ;;
+            read -r -p "Continue? [y/n, then Enter]: " key
+            is_yes "$key" || { echo "Cancelled"; return; } ;;
         add|--add) mode="--add" ;;
         *) die "Usage: aicar person [new|add]" ;;
     esac
@@ -458,15 +459,15 @@ cmd_landmark() {
         echo "  1) new        replace the saved $name"
         echo "  2) add        add to the saved $name"
         echo
-        read -r -n 1 -p "Choose [1/2, other key = cancel]: " key; echo
+        read -r -p "Choose [1/2, then Enter; anything else = cancel]: " key; key="${key//[[:space:]]/}"
         case "$key" in 1) mode=new ;; 2) mode=add ;; *) echo "Cancelled"; return ;; esac
     fi
     case "$mode" in
         new)
             mode=""
             echo "Warning: the saved $name will be replaced when you save."
-            read -r -n 1 -p "Continue? [y/n]: " key; echo
-            [ "$key" = y ] || [ "$key" = Y ] || { echo "Cancelled"; return; } ;;
+            read -r -p "Continue? [y/n, then Enter]: " key
+            is_yes "$key" || { echo "Cancelled"; return; } ;;
         add|--add) mode="--add" ;;
         *) die "Usage: aicar $([ "$kind" = stop ] && echo stoppoint || echo "$kind") [new|add]" ;;
     esac
@@ -519,7 +520,7 @@ autonomous() {
         # With the start button off on the Pi (and no --button given), the car drives as soon as the code is on it.
         if [ $given = 0 ] && [ -t 0 ] && run "grep -q '\"enabled\": *false' ~/$REMOTE/button.json 2>/dev/null"; then
             local yn; read -r -p "  The start button is off: the car drives at once. Ready? [y/N] " yn
-            [ "$yn" = y ] || [ "$yn" = Y ] || die "Cancelled"
+            is_yes "$yn" || die "Cancelled"
         fi
     fi
     drive_log_on || args+=(--no-log)

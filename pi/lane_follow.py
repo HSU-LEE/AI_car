@@ -159,7 +159,7 @@ BASE_SPEED = 0.3        # Speed going straight, when an action sets none.
 STEER_SLOWDOWN = False  # True slows the car as steering grows while following the lane (speed_for). Off: the set speed is kept.
 MIN_SPEED = 0.3         # Lowest forward speed: at full steering, at the end of slow=, and while the lane is lost.
 HARD_STEER = 18         # Above this steering angle (degrees), wheel drag slows the car, so the motor command is raised. Below tr()'s 20 so right turns get it too.
-HARD_STEER_BOOST = 0.15 # Motor command added then. 0 disables it.
+HARD_STEER_BOOST = 0.0  # Motor command added then. 0 disables it (off: the set speed is sent as it is; was 0.15).
 JUMP_CONFIRM = 0.3      # A lane position that jumps by more than this from the last frame counts only when the next frame agrees
                         # (one stray point over broken lines flipped the lane for a frame). 0 = off.
 JUMP_HOLD_MAX = 2       # At most this many frames in a row are held back.
@@ -175,7 +175,7 @@ LOST_BACK_MEMORY = 4.0  # Seconds of forward steering kept for the retrace.
 RED_LOOK_SEC = 2.0      # wait_green: look for the red light this long, standing still, before backing up to see more.
 RED_BACK_SEC = 1.0      # wait_green: back up this long along the recent path. The light may be out of view because the car stopped too close.
 RED_BACK_TRIES = 2      # wait_green: back-ups allowed per action. After them it waits out max_sec, as before.
-STEP_MAX_SEC = 20       # If an until action sets no max_sec, warn and advance after this many seconds so a step cannot run forever.
+STEP_MAX_SEC = None     # No time limit on driving: an until action without max_sec runs until its condition comes (seconds to set one back).
 LIGHT_VIEW_EVERY = 8    # Not waiting for green: the traffic light is detected for the view only once every this many frames (about 3 times a second).
                         # Display only: driving reads the light every frame while waiting for green. It is the costliest part of a watched frame.
 BEND_LEAD_CM = 15.0     # v2 with cm=: sharp_bend runs from this far before the junction counts (it is skipped before).
@@ -194,8 +194,11 @@ FAR_HLINE = 0.8         # A far horizontal line counts only if connected white p
 SLOW_START_CM = 30.0    # Lane-end stops: drive at the set speed until the lane end is this close (cm, as shown), then slow= eases in.
 APPROACH_MIN = 0.325      # slow= never slows the car below this, whatever slow= asks. A speed set lower with speed= or set_speed() is kept.
 APPROACH_HOLD = 0.5     # slow=: keep slowing for this many seconds after the line disappears, so one or two false frames do not react.
-MOTOR_MIN = 0.3         # Lowest forward motor command. Every lower command is raised to this, whatever speed= or slow= asks for.
-MOTOR_MIN_TURN = 0.3    # Lowest motor command at full steer, because turned wheels add drag. Values in between scale with the steering angle.
+START_RAMP_SEC = 0.0    # (Off: was 0.4.) Setting off from standing: the motor command rises from the minimum to the set speed over this long, the same
+                        # every time. A full command from rest spins the wheels on the shiny mat by a different amount each start.
+                        # 0 = no ramp (the full command at once, as before).
+MOTOR_MIN = 0.0         # (Off: was 0.3. A speed set below about 0.3 may not roll the car.) Lowest forward motor command. Every lower command is raised to this, whatever speed= or slow= asks for.
+MOTOR_MIN_TURN = 0.0    # (Off: was 0.3.) Lowest motor command at full steer, because turned wheels add drag. Values in between scale with the steering angle.
                         # Fixed here. motor_min / motor_min_turn in calib.json on the Pi are no longer read.
 LANE_PX_PER_CM = REF_LANE_PX / 20.0     # How many position-error px equal 1 cm, for a 20 cm lane width. Used by shift=.
                                         # Position error is in REF_LANE_PX units, so this uses the same reference.
@@ -250,8 +253,8 @@ LANEEND_BEND_PX = 15.0  # The other line that far off its straight path, the sam
 LANEEND_BEND_GROW = 10.0    # Or bending away that much more over those rows. Measured: curves 16-36 px, side roads under 5 px.
 LANEEND_CURVE_HOLD = 0.6    # The other line out of sight just after a curve was seen: still the curve for this long (s).
 LANEEND_CURVE = 0.35    # Above its end, line pixels this close to where it would go on (in lane widths) mean it bends on: a curve, not an end.
-LANEEND_MAX_SEC = 12.0  # The last distance takes at most this long. It starts as soon as the line end is confirmed, as far off as that is.
-END_MAX_SEC = 5.0       # cm=: the last distance takes at most this long. It is bounded because lost-lane back-up is off during it.
+LANEEND_MAX_SEC = None  # (None: no limit.) The last distance takes at most this long. It starts as soon as the line end is confirmed, as far off as that is.
+END_MAX_SEC = None      # (None: no limit.) cm=: the last distance takes at most this long. It is bounded because lost-lane back-up is off during it.
 EDGE_STOP_Y = 0.63      # Stop when the mat in front of the car ends at this frame height (the mat edge). [narrow FOV 0.7]
 
 JUNCTION_BY_BRANCH = False  # True also treats three or more visible lines as a junction (a fork).
@@ -3135,8 +3138,9 @@ class CourseRunner:
                 else:
                     limit = LANEEND_MAX_SEC if self.uses_laneend(step) else END_MAX_SEC
                     reason = (f"{self.EVENT_NAMES[step['until']]} +{step['cm']:g}cm not measured, {limit:g}s passed"
-                              if now - self.run_start >= limit else None)
-            elif step["max"] is None and step["until"] is not None and step["do"] != "wait" and elapsed >= STEP_MAX_SEC:
+                              if limit is not None and now - self.run_start >= limit else None)
+            elif (STEP_MAX_SEC is not None and step["max"] is None and step["until"] is not None and step["do"] != "wait"
+                  and elapsed >= STEP_MAX_SEC):
                 reason = f"safety time {STEP_MAX_SEC}s (the condition never came, set max_sec to change)"
             elif (step["until"] is not None and elapsed >= step["min"]
                   and (self.gap_end is None or now >= self.gap_end)     # gap=: still in the wait after a passed one.
@@ -3528,6 +3532,7 @@ class Driver:
         self.ends = EndWatch()      # Measurement only: where each to_junction / to_end really ended.
         self.odo = Odometer(MOTOR_CM_PER_CMD, STOP_SLIDE_SEC)       # Distance driven, for the junction tracker (v2).
         self.last_cmd = 0.0
+        self.ramp_t = None          # When the car last set off forward from standing (START_RAMP_SEC), or None.
         self.lost_since = None      # Time the lane was lost.
         self.yaw, self.yaw_idx = YawMeter(), -1     # Turn angle from the camera, reset at each turn action.
         self.approach = (0.0, -1.0, -1)    # slow=: (slowdown amount 0 to 1, time the line was last seen, action index).
@@ -3997,7 +4002,8 @@ class Driver:
 
     def needs_bend(self, now):
         """Whether this frame needs sharp_bend. v1 judges junctions by it; turns (their end), until="end", cm= (the lane end
-        point) and stop points (corners) use it with v2 too. Lane following and v2 junctions do not, so it is skipped then."""
+        point), stop points (corners) and v2 junctions (a side road's rounded corner) use it too. Plain lane following does
+        not, so it is skipped then."""
         course = self.course
         if course.jw is None or course.turning(now):
             return True
@@ -4005,7 +4011,8 @@ class Driver:
         for k, st in enumerate(near):
             if st is None:
                 continue
-            if st["do"] in ("left", "right") or st["until"] not in ("junction", None):
+            if st["do"] in ("left", "right") or st["until"] is not None:
+                # (until="junction" too: a side road's rounded corner is found by the sharp turn of its line, junction.features.)
                 return True
             if st.get("cm") is not None:
                 # cm=: the lane end point (junction_point) is read only for the last part, from when a junction comes near.
@@ -4248,6 +4255,15 @@ class Driver:
         if cmd > 0:
             # On the floor a motor command that is too low leaves the car stopped, especially at a large steer or on a weak battery, so raise it to the minimum.
             cmd = max(cmd, motor_floor(steering.angle))
+            # Setting off from standing (or from reverse): the same rise every time, START_RAMP_SEC long.
+            if self.last_cmd <= 0 or self.ramp_t is None:
+                self.ramp_t = now
+            k = (now - self.ramp_t) / START_RAMP_SEC if START_RAMP_SEC > 0 else 1.0
+            if k < 1.0 and (course.step() or {}).get("do") in ("follow", "straight"):     # (Turns keep their own start.)
+                low = motor_floor(steering.angle)
+                cmd = min(cmd, low + (cmd - low) * max(k, 0.0))
+        else:
+            self.ramp_t = None
         self.last_cmd = cmd
         return steer, cmd, dbg
 

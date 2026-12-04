@@ -11,10 +11,10 @@ Open http://10.42.0.1:8000 and watch the orange pixels (pixels treated as the li
   q       Quit without saving
 
 A good value paints the white line and nothing else.
+In the terminal a key counts once Enter is pressed (several keys on one line work too; Enter alone is Enter).
 """
 import sys
 import termios
-import tty
 
 import cv2
 
@@ -30,7 +30,7 @@ def main():
 
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
-    tty.setcbreak(fd)
+    # (The terminal stays in its line mode: a key counts once Enter is pressed.)
     try:
         while True:
             _, _, dbg = detect(cam.capture_array())

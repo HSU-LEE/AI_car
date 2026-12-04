@@ -325,7 +325,7 @@ def to_crosswalk(at=0.67, slow=None, speed=None, steer=None, sec=None, min_speed
 
 
 def pass_crosswalk(speed=None, steer=None, shift=None, min_speed=None):
-    return [_auto(follow(until="crossed", hold_sec=0.3, min_sec=0.5, max_sec=5, speed=speed, steer=steer, shift=shift, min_speed=min_speed), speed, SPEED)]
+    return [_auto(follow(until="crossed", hold_sec=0.3, min_sec=0.5, speed=speed, steer=steer, shift=shift, min_speed=min_speed), speed, SPEED)]
 
 
 def _to_crosswalk(at=0.67, slow=None, speed=None, steer=None, sec=None, min_speed=None, shift=None, nth=1, gap=None, blind_sec=0.0):
@@ -358,8 +358,8 @@ def go_to(name, offset=0, nth=1, slow=None, speed=None, steer=None, sec=None, mi
     return _auto(dict(step, stop=name, stop_cm=offset), speed, SPEED)
 
 
-def _pass_crosswalk(speed=None, steer=None, shift=None, min_speed=None, sec=5):
-    if _bad_num(sec, 0.5, 600):
+def _pass_crosswalk(speed=None, steer=None, shift=None, min_speed=None, sec=None):
+    if sec is not None and _bad_num(sec, 0.5, 600):
         raise ValueError(f"_pass_crosswalk(): sec must be 0.5 to 600 ({sec})")
     return _auto(follow(until="_crossed", hold_sec=0.3, min_sec=0.5, max_sec=sec, speed=speed, steer=steer, shift=shift, min_speed=min_speed), speed, SPEED)
 
@@ -368,7 +368,7 @@ def to_gap(at=0.85, slow=None, speed=None, steer=None, min_speed=None, shift=Non
                         blind_sec=blind_sec, nth=_nth(nth, "to_gap"), gap=gap), speed, SPEED)
 
 
-def to_end(at=0.5, slow=None, blind_sec=0.0, speed=None, shift=None, cm=None, max_sec=None, steer=None, min_speed=None, sec=None, lanes=None):
+def to_end(at=0.5, slow=None, blind_sec=0.0, speed=None, shift=None, cm=10, max_sec=None, steer=None, min_speed=None, sec=None, lanes=None):
     cm = _lanes_cm(lanes, cm, "to_end")
     if sec is not None and max_sec is not None:
         raise ValueError("to_end(): give sec= or max_sec=, not both")
@@ -398,7 +398,7 @@ def _straight_speed(speed):
 
 def cross_gap(at=0.85, angle=0, speed=None, steer=None, sec=None):
     cross = (straight(sec, angle=angle, speed=speed, steer=steer) if sec is not None
-             else straight(until="lane", angle=angle, max_sec=3, speed=speed, steer=steer))
+             else straight(until="lane", angle=angle, speed=speed, steer=steer))
     return [to_gap(at, speed=speed, steer=steer), _auto(cross, speed, SPEED)]
 
 
@@ -411,9 +411,9 @@ def cross(at=None, line="junction", speed=None, approach=True):
         raise ValueError(f'cross(): line must be "junction" / "crosswalk"{_hint(line, ("junction", "crosswalk"))}')
     if line == "junction":
         steps = [to_junction(at, speed=speed)] if approach else []
-        return steps + [straight(until="lane", angle=0, min_sec=0.8, max_sec=4, speed=_straight_speed(speed))]
+        return steps + [straight(until="lane", angle=0, min_sec=0.8, speed=_straight_speed(speed))]
     steps = [to_crosswalk(at or 0.67, speed=speed)] if approach else []
-    return steps + [_auto(follow(until="crossed", hold_sec=0.3, min_sec=0.5, max_sec=5, speed=speed), speed, SPEED)]
+    return steps + [_auto(follow(until="crossed", hold_sec=0.3, min_sec=0.5, speed=speed), speed, SPEED)]
 
 
 def corner(direction, at=None, go_sec=0.5, wide=0, stop_sec=0.20, speed=None):
@@ -637,34 +637,20 @@ def describe(step):
 COURSE = _flat([
     set_style("soft"),
     start_gate(2),
-
+    set_speed(1.0),
 ######################################################################################################################################################################################################################################################################################
 ######################################################################################################################################################################################################################################################################################
 ######################################################################################################################################################################################################################################################################################
 
-    follow(4),
-    go(steer=6),
-
-    next(),
-
-
-    cross_gap(),
-
+    follow(4, steer=5),
+    go(steer=5),
+    follow(4, steer=5),
+    _to_crosswalk(0.85, nth=1, gap=1.5),
+    follow(0.25),
+    stop(6.5),
+    pass_crosswalk(),
+    follow(0.75),
     
-
-
-
-
-
-
-    # follow(4),
-    # _to_crosswalk(0.85, nth=1, gap=1.5),
-    # follow(0.25),
-    # stop(6.5),
-    # pass_crosswalk(),
-    # follow(0.75),
-    # stop(1),
-
     finish(),
 ])
 

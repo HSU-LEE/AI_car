@@ -12,7 +12,7 @@ warn() { echo "  ${Y}!${N} $*"; }
 cancel() { echo "  ${D}취소했습니다.${N}"; return 1; }
 
 # Yes/no. Only y (or Y) is yes.
-confirm() { local y; y=$(ask "$1 [y/N] ") || return 1; [ "$y" = y ] || [ "$y" = Y ] || cancel; }
+confirm() { local y; y=$(ask "$1 [y/N] ") || return 1; case "${y//[[:space:]]/}" in y|Y|yes|ㅛ) ;; *) false ;; esac || cancel; }
 
 # Before anything that moves the car: what moves, then a yes.
 moves() { warn "$1"; confirm "준비됐나요?"; }

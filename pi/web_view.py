@@ -33,6 +33,19 @@ def web_key():
         return key
 
 
+def terminal_lines(fd):
+    """Keys typed in the terminal, in its normal line mode: nothing counts until Enter. Each finished line gives its keys
+    (spaces left out); an empty line (Enter alone) gives Enter, "\n". "" while no line is finished, or the terminal gone."""
+    if not select.select([fd], [], [], 0)[0]:
+        return ""
+    text = os.read(fd, 4096).decode("utf-8", "ignore")      # (Bytes: the terminal's own line, no Python buffer.)
+    keys = ""
+    for line in text.split("\n")[:-1] if text.endswith("\n") else text.split("\n"):
+        line = "".join(line.split())
+        keys += line if line else "\n"
+    return keys
+
+
 class KeyInbox:
     """Keys typed on the web page, waiting for the running program. Keys only: the page can run nothing else on the car."""
 
@@ -187,10 +200,11 @@ class Stream:
         return time.monotonic() - self.last_request < 2.0
 
     def read_keys(self, terminal=True):
-        """Keys pressed since the last call: on the web page, then in the terminal the program was started from."""
+        """Keys pressed since the last call: on the web page, then in the terminal the program was started from (a line at a
+        time: what is typed counts once Enter is pressed, see terminal_lines)."""
         keys = self.keys.take()
-        if terminal and select.select([sys.stdin.fileno()], [], [], 0)[0]:
-            keys += os.read(sys.stdin.fileno(), 1).decode(errors="ignore")     # The terminal's own byte (no Python buffer).
+        if terminal:
+            keys += terminal_lines(sys.stdin.fileno())
         return keys
 
     def read_box(self):

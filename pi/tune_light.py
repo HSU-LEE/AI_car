@@ -15,10 +15,10 @@ A good value boxes only the red and green lamps.
     wait_green treats hue 35..100 as green, but only at the spot where red was seen.
     A green lamp at H 80..100 looks cyan. wait_green still accepts it; a full-frame search does not.
   If S or V is below the threshold shown (S>=, V>=), lower it with w/s or e/d.
+In the terminal a key counts once Enter is pressed (several keys on one line work too; Enter alone is Enter).
 """
 import sys
 import termios
-import tty
 
 import cv2
 import numpy as np
@@ -54,7 +54,7 @@ def main():
 
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
-    tty.setcbreak(fd)
+    # (The terminal stays in its line mode: a key counts once Enter is pressed.)
     try:
         while True:
             frame = cam.capture_array()

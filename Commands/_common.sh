@@ -8,7 +8,7 @@ ask() { read -r -p "$1" REPLY; echo "$REPLY"; }
 moves() {
     echo "  $1"
     local y; read -r -p "  Ready? The car will move [y/N] " y
-    [ "$y" = y ] || [ "$y" = Y ] || { echo "Cancelled"; finish; exit 0; }
+    case "${y//[[:space:]]/}" in y|Y|yes|ㅛ) ;; *) false ;; esac || { echo "Cancelled"; finish; exit 0; }
 }
 
 finish() {

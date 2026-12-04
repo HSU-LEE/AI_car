@@ -9,19 +9,18 @@ Or drag a box around the figure on the page. That takes a shot at once with all 
 
 Left: camera. Green box = found. Grey box = right size, but wrong colors (c) or outline (s). Thin yellow box = what the last shot took as the figure.
 Right: pixels whose color counts as the figure.
+In the terminal a key counts once Enter is pressed (several keys on one line work too; Enter alone is Enter).
 """
 import argparse
-import os
-import select
 import sys
 import termios
 import time
-import tty
 
 import cv2
 import numpy as np
 
 import lane_follow as lf
+from web_view import terminal_lines
 from person import AutoViews, PersonDetector, guide_px
 
 VIEW_FRAMES = 5
@@ -71,11 +70,9 @@ def resize_box(box, steps):
 
 
 def read_keys(fd):
-    """Keys waiting on the terminal, in English-mode letters. Read as bytes, because a Korean key is several bytes and the Pi's locale may not be UTF-8."""
-    if not select.select([fd], [], [], 0)[0]:
-        return ""
-    text = os.read(fd, 64).decode("utf-8", "ignore")
-    return "".join(HANGUL.get(c, c.lower()) for c in text)
+    """Keys typed on the terminal (counted once Enter is pressed; Enter alone is Enter), in English-mode letters. A Korean
+    key is several bytes, and the Pi's locale may not be UTF-8: terminal_lines reads bytes."""
+    return "".join(HANGUL.get(c, c.lower()) for c in terminal_lines(fd))
 
 
 def main():
@@ -99,7 +96,7 @@ def main():
 
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
-    tty.setcbreak(fd)
+    # (The terminal stays in its line mode: a key counts once Enter is pressed.)
     done = False
     try:
         while not done:

@@ -40,7 +40,7 @@ AGREE_MIN_SHARE = 0.4       # A near-agreement vote too needs at least this shar
                             # (about 0, a little with noise) does not pass.
 RATIO_MIN_CM = 5.0      # Tracks followed over this much driving tell the odometer how far the car really went (ratio),
 RATIO_WINDOW_CM = 15.0  # from their sightings over the last this much driving.
-CONFIRM_HITS = 3        # Sightings before a track counts,
+CONFIRM_HITS = 2        # Sightings before a track counts (was 3: too few frames at a rounded corner on a shiny mat),
 CONFIRM_CM = 3.0        # over at least this much driving,
 LOSE_CM = 4.0           # and a track not seen for this much driving while it should be in view is dropped (not confirmed yet).
 GONE_CM = -40.0         # A track this far behind the car front is forgotten.
@@ -56,12 +56,14 @@ BEHIND_CM = -15.0       # A junction whose near edge is past the car front by mo
 RESUME_TO = 12.0        # The line starting again past a side road is looked for this far past the widest road too.
 RESUME_RUN_CM = 5       # A line starting again past a side road of any width: paint where it would run, this many cm in a row,
 RESUME_EMPTY_CM = 10.0  # after at least this much road with no paint there (roads are 10 cm and wider; a dashed line's gaps
-RESUME_NOISE = 0.2      # and tape breaks are shorter). That stretch may have this share of noise.
+RESUME_NOISE = 0.3      # (was 0.2: reflections on a shiny mat) and tape breaks are shorter). That stretch may have this share of noise.
 RESUME_EMPTY_FROM = 4.0 # The empty stretch is looked at from this far past the end (a lane end read a little short).
 BREAK_TO_CM = 9.0       # The break check looks at paint from RESUME_EMPTY_FROM to this far past the end.
+BEND_REAL_DEG = 70.0    # A lane end where its line turns off this sharply (a side road or an L corner) is a junction by itself.
+BEND_END_CM = 4.0       # A gap or lane end of the same side this close to a sharp turn of its line is that turn (bend_end).
 GAP_PAST_CM = 1.5       # A gap feature takes back a tracked lane end at most this far past the break's near side.
 BREAK_HITS = 2          # Paint seen this many times (cm) in that stretch: the line goes on there, a break in the tape.
-RESUME_SIGHTINGS = 3    # A track's line counts as starting again once seen so in this many frames (not one stray one).
+RESUME_SIGHTINGS = 2    # (was 3) A track's line counts as starting again once seen so in this many frames (not one stray one).
 ANGLE_CM = 15.0         # The two lines' ends of one junction, approached at an angle, can lie this far apart.
 CONFIRMED_DROP = -5     # A confirmed track is dropped once its agreement votes (one per cm) fall below this: a point that
                         # stays at one distance from the car (the end of a line in a curve) is not on the floor.
@@ -181,7 +183,29 @@ def features(det, lf):
                 out.append(Feature("gap_L" if side == "left" else "gap_R", z))     # such: a lane end tracked there
                 continue                                                           # from far off is taken back.
         out.append(Feature("end_L" if side == "left" else "end_R", z, resume=bool(resume)))
+    bend_end(det, lf, out, spans if not model else None, mask, top)
     return out
+
+
+def bend_end(det, lf, out, spans, mask, top):
+    """A lane line that turns off sharply (sharp_bend, as at a side road's rounded corner) ends there: a lane end.
+
+    lane_end walks up the line's straight course, so at a rounded corner it loses the line early or, on a shiny floor,
+    walks over the corner on a reflection lying where the line would run (a "break in the tape", gap_*). The turn itself
+    is read every frame, so it stands for the lane end there: any gap or end of that side near it is replaced by it
+    (recording 20261204-184313: a side road read as a tape break all the way in)."""
+    bend = getattr(det, "bend", None)
+    if bend is None:
+        return
+    y, side = bend[0], bend[1]
+    z = lf.floor_cm(y) + lf.LANEEND_OFFSET_CM
+    s = "L" if side == "left" else "R"
+    near = lambda f: abs(f.z - z) <= max(BEND_END_CM, MATCH_SHARE * abs(z))
+    out[:] = [f for f in out if not (f.kind in ("gap_" + s, "end_" + s) and near(f))]
+    resume = False
+    if spans is not None and not crosswalk_past(det, lf, z):
+        resume = bool(starts_again(det, lf, mask, spans[0] if side == "left" else spans[1], y, top))
+    out.append(Feature("end_" + s, z, resume=resume, deg=float(bend[2])))
 
 
 def ridge_rows(det, a, b, ys, lf):
@@ -292,7 +316,9 @@ class Junction:
         self.resumes = {t.kind for t in ends if t.resume}
         self.type = classify({t.kind for t in tracks}, cross[0].cont if cross else None, self.resumes)
         # A lane end, with a line across or a line that starts again past it. Either alone is a curve, not a junction.
-        self.real = bool(ends) and (bool(cross) or bool(self.resumes))
+        # (Or a line that turns off sharply, about 90 degrees: a curve never does that, sharp_bend.)
+        bent = any(t.deg is not None and t.deg >= BEND_REAL_DEG for t in ends)
+        self.real = bool(ends) and (bool(cross) or bool(self.resumes) or bent)
 
 
 def classify(kinds, cont, resumes=()):

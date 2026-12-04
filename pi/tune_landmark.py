@@ -16,19 +16,18 @@ Line: drag boxes around lane lines, in a few places (straight, curve, under brig
 Stop: stand the car where it should stop and pick one of the line shapes listed (tune_stop.py: no boxes).
 
 Left: camera with what is found now. Right: the registered views so far.
+In the terminal a key counts once Enter is pressed (several keys on one line work too; Enter alone is Enter).
 """
 import argparse
-import select
-import os
 import sys
 import termios
-import tty
 
 import cv2
 import numpy as np
 
 import landmarks
 import lane_follow as lf
+from web_view import terminal_lines
 
 VIEW_FRAMES = 5
 LINE_SHARP_MIN = 0.3    # A "line" softer than this is a ceiling-light reflection (they measure 0.17-0.33, paint 0.37-0.5).
@@ -172,7 +171,7 @@ def main():
 
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
-    tty.setcbreak(fd)
+    # (The terminal stays in its line mode: a key counts once Enter is pressed.)
     note = None
     try:
         while True:
@@ -230,7 +229,7 @@ def main():
                     if sample:
                         model.samples.append(sample)
                         note = f"Added: {note}"
-            for key in stream.read_keys(terminal=False).lower() + (os.read(sys.stdin.fileno(), 1).decode(errors="ignore").lower() if select.select([sys.stdin.fileno()], [], [], 0)[0] else ""):
+            for key in stream.read_keys(terminal=False).lower() + terminal_lines(sys.stdin.fileno()).lower():
                 if key == "u":
                     if kind in ("light", "line") and len(model.samples) > n_saved:
                         model.samples.pop()
