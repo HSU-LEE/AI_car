@@ -11,7 +11,7 @@ are kept with it, so a like shape elsewhere is not taken for it.
     1-9             use that shape for the point being registered
     n               next stop point (B, C, ...)
     u               undo the last point
-    Enter (twice)   save and quit           q (twice)   quit without saving
+    Enter           save and quit           q           quit without saving   (on the page: press twice)
 
 Then push the car by hand: the page shows how far each registered point still is, and STOP HERE at its place.
 A shape marked (!) is seen standing still but not as driving sees it (the reflection test drops it): pick another if you can.

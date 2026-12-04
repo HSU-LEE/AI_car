@@ -14,7 +14,7 @@ import sys
 import termios
 import tty
 
-from car import CALIB_FILE, Car, load_calib, load_trim, stop_on_signals
+from car import CALIB_FILE, STEER_INVERT, Car, load_calib, load_trim, stop_on_signals
 from safe_io import write_json
 
 MAX_TRIM = 20
@@ -35,7 +35,10 @@ def main():
     stop_on_signals()       # aicar stop, or the ssh session dropping, ends this like Ctrl+C.
     car = Car()
     trim = load_trim()
-    steps = {"z": -0.1, "c": 0.1, "a": -0.5, "d": 0.5, "A": -2, "D": 2}
+    # In steering terms (negative = left), as the keys say. The trim itself is added to the servo angle as it is, and
+    # with STEER_INVERT the servo turns the other way: so the key's step is turned round there.
+    sign = -1 if STEER_INVERT else 1
+    steps = {k: sign * v for k, v in {"z": -0.1, "c": 0.1, "a": -0.5, "d": 0.5, "A": -2, "D": 2}.items()}
     try:
         while True:
             car.servo.angle = trim

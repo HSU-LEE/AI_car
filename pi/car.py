@@ -14,7 +14,7 @@ Usage:
                                 Wheels should turn right. If they turn left, flip STEER_INVERT.
   python car.py drive 0.4 2     Drive at speed -1..1 (negative = reverse) for 2 seconds.
   python car.py test            Steer, then forward and reverse.
-  python car.py trim -4.2       Shift the saved center trim by -4.2 degrees.
+  python car.py trim -4.2       Shift the wheels' center 4.2 degrees left (negative = left, as steer).
 """
 import math
 import os
@@ -353,7 +353,9 @@ def main():
         elif cmd == "trim":
             data = load_calib()
             old = float(data.get("steer_trim", 0.0))
-            want = old + float(sys.argv[2])
+            # Given in steering terms (negative = left, as steer); the saved trim is a servo angle, so with STEER_INVERT
+            # the step is turned round.
+            want = old + (-float(sys.argv[2]) if STEER_INVERT else float(sys.argv[2]))
             data["steer_trim"] = round(max(-TRIM_MAX, min(TRIM_MAX, want)), 1)     # Past this the servo runs into its end.
             if data["steer_trim"] != round(want, 1):
                 print(f"trim held at {data['steer_trim']:+.1f} (limit +-{TRIM_MAX:g} deg)")

@@ -41,7 +41,8 @@ find_host() {
     # AICAR_HOST, then the last address, home Wi-Fi, the hotspot, then a scan of this network.
     local h
     h=${AICAR_HOST:-$(cat "$STATE/host" 2>/dev/null)}
-    if [ -n "$h" ] && [ "$(ssh "${SSH_OPTS[@]}" -n -o BatchMode=yes "pi@$h" hostname 2>/dev/null)" = "aicar" ]; then
+    # (StrictHostKeyChecking=yes first: an address not yet known to be the car must not have its key kept as the car's.)
+    if [ -n "$h" ] && [ "$(ssh -o StrictHostKeyChecking=yes "${SSH_OPTS[@]}" -n -o BatchMode=yes "pi@$h" hostname 2>/dev/null)" = "aicar" ]; then
         echo "$h"; return 0        # The known car, through its pinned key (and the open connection, when there is one).
     fi
     for h in ${AICAR_HOST:-} $(cat "$STATE/host" 2>/dev/null) 192.168.0.38 10.42.0.1; do
@@ -722,7 +723,7 @@ case "$cmd" in
     check)       run "$(in_dir "$PY check_env.py")" 2>&1 | grep -E '^  (OK|FAIL)|Camera' ;;
     test-vision) ensure_mac_venv; "$ROOT/.venv/bin/python" "$ROOT/tests/test_vision.py" ;;
     reboot)      run "sudo reboot" 2>/dev/null; green "Rebooting. Reconnect in about a minute." ;;
-    fast-boot)   [[ "${1:-}" =~ ^(|undo)$ ]] || die "Usage: aicar fast-boot [undo]"
+    fast-boot)   [ -z "${1:-}" ] || [ "$1" = undo ] || die "Usage: aicar fast-boot [undo]"
                  cmd_push && run_tty "bash ~/$REMOTE/fast_boot.sh ${1:-}" ;;
     shutdown)    run "sudo shutdown -h now" 2>/dev/null; green "Shutting the Pi down. Unplug the power once the green LED is off." ;;
 
@@ -746,7 +747,7 @@ case "$cmd" in
     config)      cmd_config ;;
     track)       cmd_track "$@" ;;
     tune-center) not_driving; cmd_push && run_tty "$(in_dir "$PY tune_center.py")" ;;
-    trim)        is_num "${1:-}" -20 20 || die "Usage: aicar trim <degrees -20 to 20> (added to the saved trim, which stays within -20 to 20)"
+    trim)        is_num "${1:-}" -20 20 || die "Usage: aicar trim <degrees -20 to 20, negative = left> (the saved trim stays within -20 to 20)"
                  not_driving; run_tty "$(in_dir "$PY car.py trim $1")" ;;
     tune-white)  not_driving; cmd_push && open_stream && run_tty "$(in_dir "$PY tune_white.py")" ;;
     tune-light)  not_driving; cmd_push && open_stream && run_tty "$(in_dir "$PY tune_light.py")" ;;

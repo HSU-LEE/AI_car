@@ -51,7 +51,7 @@ pi_status() {
     # The same ssh options as aicar (its pinned car key, keep-alive): a connection opened here is shared with aicar.
     state=$(ssh -n -o BatchMode=yes -o ConnectTimeout=2 -o ControlMaster=auto \
                 -o "ControlPath=$STATE/cm-%r@%h" -o ControlPersist=120 -o ServerAliveInterval=2 -o ServerAliveCountMax=3 \
-                -o HostKeyAlias=aicar-car -o "UserKnownHostsFile=$STATE/known_hosts" -o StrictHostKeyChecking=accept-new "pi@$h" \
+                -o HostKeyAlias=aicar-car -o "UserKnownHostsFile=$STATE/known_hosts" -o StrictHostKeyChecking=yes "pi@$h" \
                 'p=$(cat ~/aicar/drive.pid 2>/dev/null) && ps -p "$p" -o args= | grep -q lane_follow && echo drive
                  grep -q "\"enabled\": *false" ~/aicar/button.json 2>/dev/null && echo button-off' 2>/dev/null)
     local btn="${D}버튼 출발 켜짐${N}"
@@ -142,7 +142,7 @@ menu_auto() {
         '7|주행 화면 다시 보기|연결이 끊긴 뒤 다시 붙기|$A log' \
         '-' \
         '#준비' \
-        '8|코스 편집|course.py 열기, 저장 후 u로 올리기|$A course' \
+        '8|코스 편집|course.py 열기, 저장 후 첫 화면에서 u로 올리기|$A course' \
         '9|버튼 · LED 설정|버튼 출발, 꾹 누르기, 조향 확인, 초록 LED|menu_button' \
         'a|전원 켜면 자동 대기|노트북 없이 버튼만으로 출발 (파이 설정)|$A autostart; v=$(ask_pick "on, off, 엔터 = 그대로: " keep on off keep) && [ "$v" != keep ] && confirm "파이 부팅 설정을 바꿀까요?" && $A autostart "$v"'
 }
@@ -226,7 +226,7 @@ menu_settings() {
         '6|신호등 색 맞추기|브라우저 보며, 엔터 저장|$A tune-light' \
         '7|인식 등록|레고 사람, 신호등, 횡단보도, 차선, 정지 지점|menu_register' \
         '-' \
-        '8|주행 설정 편집|lane_follow.py 열기, 저장 후 u로 올리기|$A set'
+        '8|주행 설정 편집|lane_follow.py 열기, 저장 후 첫 화면에서 u로 올리기|$A set'
 }
 
 menu_system() {

@@ -35,6 +35,8 @@ MATCH_CM, MATCH_SHARE = 3.0, 0.15   # A reading belongs to a track within max(MA
 AGREE_CM = 1.5          # Since its first sighting a track must have come closer by the distance driven, within AGREE_CM
 AGREE_SHARE = 0.08      # + AGREE_SHARE of that distance (perspective and odometry errors). A still reflection does not.
 AGREE_RATIO = (0.55, 1.6)   # Or, over AGREE_MIN_CM driving and more, came closer by this share of it: the odometer's scale
+AGREE_MIN_SHARE = 0.3       # ... and a near-agreement vote still needs at least this share of the distance: a still
+                            # reflection (about 0) does not pass, a car slower than its command (0.5) does.
 AGREE_MIN_CM = 3.0          # is only a guess (motor command), so a real line coming closer 20 % slower still counts.
 RATIO_MIN_CM = 5.0      # Tracks followed over this much driving tell the odometer how far the car really went (ratio),
 RATIO_WINDOW_CM = 15.0  # from their sightings over the last this much driving.
@@ -43,6 +45,7 @@ CONFIRM_CM = 3.0        # over at least this much driving,
 LOSE_CM = 4.0           # and a track not seen for this much driving while it should be in view is dropped (not confirmed yet).
 GONE_CM = -40.0         # A track this far behind the car front is forgotten.
 GROUP_CM = 8.0          # Lane ends this close to each other are one junction.
+NEAR_FIT_BANDS = 3      # lane_spans: the nearest bands a lane line's straight course is taken from.
 CROSS_GAP = (2.0, 45.0) # A line across this far (cm) past a junction's lane ends is its far side: the crossing road is not
                         # the same width everywhere (10 to 30 cm measured on the track), so any width in this range counts.
 ROAD_CM = 20.0          # The crossing road's width: a line across is its far edge, this far past the near one.
@@ -70,6 +73,24 @@ class Feature:
 
 
 def lane_spans(det, ys):
+    """Left and right lane x at every height in ys (see _band_spans). A line seen in the nearest bands (NEAR_FIT_BANDS, at
+    least two of them) is extended as the straight line through those instead: a band that a line only partly fills (where
+    it ends, or starts again) puts its point off the line, and far away that misses the line by 10 px and more."""
+    spans = _band_spans(det, ys)
+    if spans is None:
+        return None
+    out = []
+    for k, xs in enumerate((det.left, det.right)):
+        pts = [(det.band_y[i], xs[i]) for i in range(min(NEAR_FIT_BANDS, len(xs))) if xs[i] is not None]
+        if len(pts) >= 2:
+            a, b = np.polyfit([p[0] for p in pts], [p[1] for p in pts], 1)
+            out.append(a * np.asarray(ys, float) + b)
+        else:
+            out.append(spans[k])
+    return out
+
+
+def _band_spans(det, ys):
     """Left and right lane x at every height in ys, as LaneDetector.lane_span gives them (between bands: interpolated;
     beyond: straight on from the nearest two). None when no lane line was found."""
     lefts, rights, yb = [], [], []
@@ -331,7 +352,7 @@ class JunctionTracker:
                 came = t.z0 - f.z                       # (One vote per cm driven: slow driving gives no more votes.)
                 # (It must have come closer by at least half the distance: a still reflection, came ~0, passes the
                 # absolute tolerance while little has been driven.)
-                ok = ((abs(came - driven) <= AGREE_CM + AGREE_SHARE * driven and came >= AGREE_RATIO[0] * driven)
+                ok = ((abs(came - driven) <= AGREE_CM + AGREE_SHARE * driven and came >= AGREE_MIN_SHARE * driven)
                       or (driven >= AGREE_MIN_CM and AGREE_RATIO[0] * driven <= came <= AGREE_RATIO[1] * driven))
                 t.agree += 1 if ok else -1
                 t.vote_s = s

@@ -17,7 +17,7 @@ CONFIG=/boot/firmware/config.txt
 MARK="# Faster boot (aicar)"
 
 if [ "${1:-}" = undo ]; then
-    sudo systemctl enable "${UNITS[@]}" >/dev/null 2>&1 || true
+    for u in "${UNITS[@]}"; do sudo systemctl enable "$u" >/dev/null 2>&1 || true; done
     sudo rm -f /etc/cloud/cloud-init.disabled
     sudo sed -i "/^$MARK/,+2d" "$CONFIG"
     echo "Undone. Takes effect at the next boot (sudo reboot)."
@@ -25,7 +25,7 @@ if [ "${1:-}" = undo ]; then
 fi
 
 [ -f "$CONFIG.bak-boot" ] || sudo cp "$CONFIG" "$CONFIG.bak-boot"
-sudo systemctl disable --now "${UNITS[@]}" >/dev/null 2>&1 || true
+for u in "${UNITS[@]}"; do sudo systemctl disable --now "$u" >/dev/null 2>&1 || true; done   # One by one: a missing unit stops no other.
 sudo touch /etc/cloud/cloud-init.disabled
 if ! grep -q "^$MARK" "$CONFIG"; then
     printf '\n%s: no rainbow screen, no Bluetooth (the UART stays free)\ndisable_splash=1\ndtoverlay=disable-bt\n' "$MARK" | sudo tee -a "$CONFIG" >/dev/null

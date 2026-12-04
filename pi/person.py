@@ -833,8 +833,8 @@ class PersonDetector:
                 return None
             folder = Path(path).with_name(data.get("photos", PHOTO_DIR))     # Named in the file (older files: PHOTO_DIR).
             det.photos = [cv2.imread(str(folder / v["photo"])) if v.get("photo") else None for v in det.views]
-        except (OSError, ValueError, KeyError):
-            return None
+        except (OSError, ValueError, KeyError, AttributeError, TypeError, IndexError):
+            return None     # (Not registered, or not a figure file at all.)
         try:
             det.fit()
             det.auto_tune()

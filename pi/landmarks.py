@@ -49,7 +49,8 @@ class LightModel:
             data = read_json(path)
             return cls(data.get("samples", [])) if data.get("samples") else None
         except (OSError, ValueError, AttributeError, KeyError, TypeError, IndexError):
-            print(f"[warning] {Path(path).name} does not read as a registration (damaged or of another kind): not used")
+            if Path(path).exists():     # (Not registered at all is no news.)
+                print(f"[warning] {Path(path).name} does not read as a registration (damaged or of another kind): not used")
             return None
 
     def save(self, path=LIGHT_FILE):
@@ -147,7 +148,8 @@ class CrosswalkModel:
             data = read_json(path)
             return cls(data.get("views", [])) if data.get("views") else None
         except (OSError, ValueError, AttributeError, KeyError, TypeError, IndexError):
-            print(f"[warning] {Path(path).name} does not read as a registration (damaged or of another kind): not used")
+            if Path(path).exists():     # (Not registered at all is no news.)
+                print(f"[warning] {Path(path).name} does not read as a registration (damaged or of another kind): not used")
             return None
 
     def save(self, path=XWALK_FILE):
@@ -201,7 +203,8 @@ class LineModel:
             data = read_json(path)
             return cls(data.get("samples", [])) if data.get("samples") else None
         except (OSError, ValueError, AttributeError, KeyError, TypeError, IndexError):
-            print(f"[warning] {Path(path).name} does not read as a registration (damaged or of another kind): not used")
+            if Path(path).exists():     # (Not registered at all is no news.)
+                print(f"[warning] {Path(path).name} does not read as a registration (damaged or of another kind): not used")
             return None
 
     def save(self, path=LINE_FILE):

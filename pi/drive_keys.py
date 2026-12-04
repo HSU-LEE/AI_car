@@ -77,7 +77,7 @@ def main():
         car.close()     # First: a terminal already gone (ssh dropped) makes the next line fail.
         try:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)
-        except OSError:
+        except (OSError, termios.error):    # (termios.error is not an OSError: the terminal is gone)
             pass
         print("\nStopped")
 
