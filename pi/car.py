@@ -323,6 +323,11 @@ def stop_on_signals():
 TRIM_MAX = 20.0     # Steering trim limit (deg), as tune_center.py holds it.
 
 
+def steer_terms(trim):
+    """A saved trim (a servo angle) in steering terms, as people give it: negative = left."""
+    return -trim if STEER_INVERT else trim
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "center"
     stop_on_signals()
@@ -357,10 +362,11 @@ def main():
             # the step is turned round.
             want = old + (-float(sys.argv[2]) if STEER_INVERT else float(sys.argv[2]))
             data["steer_trim"] = round(max(-TRIM_MAX, min(TRIM_MAX, want)), 1)     # Past this the servo runs into its end.
+            shown = steer_terms     # (Printed in steering terms, negative = left, as it was given.)
             if data["steer_trim"] != round(want, 1):
-                print(f"trim held at {data['steer_trim']:+.1f} (limit +-{TRIM_MAX:g} deg)")
+                print(f"trim held at {shown(data['steer_trim']):+.1f} (limit +-{TRIM_MAX:g} deg)")
             write_json(CALIB_FILE, data)
-            print(f"trim {old:+.1f} -> {data['steer_trim']:+.1f} deg saved")
+            print(f"trim {shown(old):+.1f} -> {shown(data['steer_trim']):+.1f} deg saved (negative = left)")
             car.trim = data["steer_trim"]
             car.center()    # Move to the new center so it can be checked.
             sleep(1)

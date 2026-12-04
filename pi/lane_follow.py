@@ -93,6 +93,9 @@ LINE_COLOR = "white"    # Track type. "white": white line on a black floor. "bla
 WHITE_THR = None        # Brightness above the floor that counts as a white line. None means automatic.
 WHITE_MIN = 35          # Auto mode never goes below this, so noise on an empty floor is not taken as a line.
 TOPHAT_K = 23           # A bright blob thicker than this is not a line (reflection, floor outside the mat), in half-resolution px. [narrow FOV 35]
+REFLECT_ON = False      # The reflection filter (below) at all. Off: on black tape on a white floor a ceiling light's glare is
+                        # bright, so it is never in the (inverted) line mask; the filter only ever removed real tape there
+                        # (a short piece before a break or a junction, softer-edged than its cut). True turns it back on.
 REFLECT_SHARP = 0.34    # Ceiling-light reflections on a glossy mat look like white lines but have soft, blurred edges. A blob whose edge steepness
                         # (90th percentile edge gradient / its contrast with the floor) is below this is dropped. None turns it off. Tape measured 0.37-0.5, reflections 0.18-0.33.
                         # calibrate.py measures it on the venue (vision.json reflect_sharp overrides this).
@@ -238,7 +241,7 @@ LANEEND_LINE_GAP = 20.0 # When no line end is found, it is taken this far before
 LANEEND_FRAMES = 4      # The line end must be found this many frames in a row before it counts.
 LANEEND_GAP = 4         # Walking up along the lane line, this many empty rows in a row end it,
 LANEEND_BRIDGE_CM = 8.5 # unless the line goes on within this much floor past the break (a break in the tape, not an end:
-LANEEND_BRIDGE_ROWS = 3 # paint again on this many rows in a row where it would run). Roads are 10 cm and wider.
+LANEEND_BRIDGE_RUN_CM = 3.0     # paint again where it would run, for this much floor in a row: more than a line across).
 LANEEND_TOL = 0.06      # The line is looked for this far either side of where it should be, in lane widths (at least 4 px).
 LANEEND_DRIFT = 3.0     # While walking up a lane line, it may bend this many px per row and still be the same line (a curve).
 LANEEND_BEND_ROWS = 30  # Where a lane line leaves its straight path, the other line is looked at this many rows higher up.
@@ -683,6 +686,7 @@ class LaneDetector:
         self.tip_y = None               # Where the lane lines that end ahead end (lane_tip).
         self.end_y = self.end_side = None   # Where the lane's line ends ahead (lane_end): y of its top, "left"/"right".
         self.ends_all = []                  # lane_end: every end that stands, nearer first, as (y, side).
+        self.bridges_all = []               # lane_end: tape breaks walked over this frame, as (y, side).
         self.tip_diff = None            # How far apart the two line tips are, while both are in view.
         self.gap_hits = 0               # Frames the band test saw a gap, while its line tips stayed in view.
         self.tip_lost = 0               # Frames in a row the line tips were not seen.
@@ -1063,6 +1067,8 @@ class LaneDetector:
         2. Otherwise, standing still, a spot judged a reflection in the last GLARE_KEEP seconds of driving is still one.
         3. Otherwise the edge test (REFLECT_SHARP, capped at REFLECT_FALLBACK_MAX) in the near part of the ROI.
         """
+        if not REFLECT_ON:
+            return []       # The filter is off (REFLECT_ON): every blob is kept.
         n, labels, stats, cents = comps
         now = self.now
         gray = None
@@ -1436,10 +1442,11 @@ class LaneDetector:
         # as a cumsum along the row, about 10x faster).
         cs = self.frame_row_sums(mask)
         if getattr(self, "_end_key", None) == (self._row_key, self.now):    # Asked again for the same mask: the same answer.
-            self.end_y, self.end_side, self.ends_all = self._end_answer
+            self.end_y, self.end_side, self.ends_all, self.bridges_all = self._end_answer
             return self.end_y
         ends = []
         walks = {}
+        bridged = []        # (y, side) of each tape break walked over this frame.
         for side, xs in (("left", self.left), ("right", self.right)):
             pts = [(self.band_y[i] - top, xs[i]) for i in range(SLICES) if xs[i] is not None]
             if len(pts) < 2:
@@ -1465,6 +1472,7 @@ class LaneDetector:
                         j = self._bridge_end(rl, ol, i, last)
                         if j is None:
                             break
+                        bridged.append((top + last, side))      # Where the break is (junction.py: not a lane end).
                         i, miss = j, 0
                         continue
                 i += 1
@@ -1491,7 +1499,8 @@ class LaneDetector:
                 self.ends_all.append((top + last, side))
                 if self.end_y is None:
                     self.end_y, self.end_side = top + last, side
-        self._end_key, self._end_answer = (self._row_key, self.now), (self.end_y, self.end_side, list(self.ends_all))
+        self.bridges_all = bridged
+        self._end_key, self._end_answer = (self._row_key, self.now), (self.end_y, self.end_side, list(self.ends_all), list(bridged))
         return self.end_y
 
     def _bridge_end(self, rows, on, i, last):
@@ -1503,8 +1512,14 @@ class LaneDetector:
         for j in range(i, len(rows)):
             if floor_cm(top + rows[j]) - z0 > LANEEND_BRIDGE_CM:
                 return None
-            if all(on[j:j + LANEEND_BRIDGE_ROWS]) and len(on[j:j + LANEEND_BRIDGE_ROWS]) == LANEEND_BRIDGE_ROWS:
-                return j
+            if on[j]:
+                # The line going on: paint along its course for LANEEND_BRIDGE_RUN_CM of floor (or out of view). A line
+                # across (a road's far edge, 1.3 cm of tape) is shorter than that, so the walk does not cross a road.
+                k = j
+                while k + 1 < len(rows) and on[k + 1]:
+                    k += 1
+                if k + 1 >= len(rows) or floor_cm(top + rows[k]) - floor_cm(top + rows[j]) >= LANEEND_BRIDGE_RUN_CM:
+                    return j
         return None
 
     def end_continues(self, top, last, side, curve):
@@ -3567,8 +3582,7 @@ class Driver:
                 # Reversing is counted only roughly (it needs more command than driving forward): shapes tracked before it
                 # would come back at the wrong distance and stand in for the real ones. They are read afresh, and a
                 # junction this action had already counted is looked for again (it is found again in view).
-                if course.idx == back["idx"]:      # (A back-up that ended with its action leaves the next one alone.)
-                    course.forget_shapes()
+                course.forget_shapes()      # (Also when the action ended meanwhile: the next one starts from fresh readings.)
                 self.back = None
                 return steer
             back["used_at"] = sum(1 for t_end, _ in back["plan"] if t_end <= elapsed)

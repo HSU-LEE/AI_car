@@ -35,8 +35,8 @@ MATCH_CM, MATCH_SHARE = 3.0, 0.15   # A reading belongs to a track within max(MA
 AGREE_CM = 1.5          # Since its first sighting a track must have come closer by the distance driven, within AGREE_CM
 AGREE_SHARE = 0.08      # + AGREE_SHARE of that distance (perspective and odometry errors). A still reflection does not.
 AGREE_RATIO = (0.55, 1.6)   # Or, over AGREE_MIN_CM driving and more, came closer by this share of it: the odometer's scale
-AGREE_MIN_SHARE = 0.3       # ... and a near-agreement vote still needs at least this share of the distance: a still
-                            # reflection (about 0) does not pass, a car slower than its command (0.5) does.
+AGREE_MIN_SHARE = 0.4       # ... and a near-agreement vote still needs at least this share of the distance: a still
+                            # reflection (about 0, a little with noise) does not pass, a car at half its command does.
 AGREE_MIN_CM = 3.0          # is only a guess (motor command), so a real line coming closer 20 % slower still counts.
 RATIO_MIN_CM = 5.0      # Tracks followed over this much driving tell the odometer how far the car really went (ratio),
 RATIO_WINDOW_CM = 15.0  # from their sightings over the last this much driving.
@@ -82,7 +82,7 @@ def lane_spans(det, ys):
     out = []
     for k, xs in enumerate((det.left, det.right)):
         pts = [(det.band_y[i], xs[i]) for i in range(min(NEAR_FIT_BANDS, len(xs))) if xs[i] is not None]
-        if len(pts) >= 2:
+        if len(pts) >= NEAR_FIT_BANDS:      # (All of them: two points 36 px apart would swing far off at the top.)
             a, b = np.polyfit([p[0] for p in pts], [p[1] for p in pts], 1)
             out.append(a * np.asarray(ys, float) + b)
         else:
@@ -164,6 +164,9 @@ def features(det, lf):
                     cont.append(hits >= CONT_SHARE * len(above))
                 out.append(Feature("cross", z_cam + lf.LANEEND_OFFSET_CM, float((xl[r1] + xr[r1]) / 2), tuple(cont)))
     det.lane_end()
+    # Breaks lane_end walked over: a lane end tracked there (read before the break's far side showed) is not one.
+    for y, side in getattr(det, "bridges_all", []):
+        out.append(Feature("gap_L" if side == "left" else "gap_R", lf.floor_cm(y) + lf.LANEEND_OFFSET_CM))
     for y, side in getattr(det, "ends_all", []):
         resume = False
         z = lf.floor_cm(y) + lf.LANEEND_OFFSET_CM
@@ -350,8 +353,8 @@ class JunctionTracker:
             driven = s - t.first_s
             if driven >= 1.0 and s - t.vote_s >= 1.0:    # Has it come closer by as much as the car drove since it was first seen?
                 came = t.z0 - f.z                       # (One vote per cm driven: slow driving gives no more votes.)
-                # (It must have come closer by at least half the distance: a still reflection, came ~0, passes the
-                # absolute tolerance while little has been driven.)
+                # (It must have come closer by AGREE_MIN_SHARE of the distance at least: a still reflection, came ~0,
+                # passes the absolute tolerance while little has been driven.)
                 ok = ((abs(came - driven) <= AGREE_CM + AGREE_SHARE * driven and came >= AGREE_MIN_SHARE * driven)
                       or (driven >= AGREE_MIN_CM and AGREE_RATIO[0] * driven <= came <= AGREE_RATIO[1] * driven))
                 t.agree += 1 if ok else -1

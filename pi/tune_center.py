@@ -14,7 +14,7 @@ import sys
 import termios
 import tty
 
-from car import CALIB_FILE, STEER_INVERT, Car, load_calib, load_trim, stop_on_signals
+from car import CALIB_FILE, STEER_INVERT, Car, load_calib, load_trim, steer_terms, stop_on_signals
 from safe_io import write_json
 
 MAX_TRIM = 20
@@ -43,7 +43,7 @@ def main():
         while True:
             car.servo.angle = trim
             trim = round(trim, 1)
-            print(f"\rtrim = {trim:+.1f}°   ", end="", flush=True)
+            print(f"\rtrim = {steer_terms(trim):+.1f}° (negative = left)   ", end="", flush=True)
             key = getkey()
             if key in steps:
                 trim = max(-MAX_TRIM, min(MAX_TRIM, trim + steps[key]))
@@ -55,7 +55,7 @@ def main():
                 data.update(steer_trim=trim, steer_bias=0.0)
                 write_json(CALIB_FILE, data)
                 car.trim, car.bias = trim, 0.0
-                print(f"\nSaved: {CALIB_FILE} (steer_trim = {trim:+.1f})")
+                print(f"\nSaved: {CALIB_FILE} (trim {steer_terms(trim):+.1f}, negative = left)")
                 break
             elif key in ("q", "\x03", ""):     # "" = the terminal is gone (ssh dropped).
                 print("\nQuit without saving")
