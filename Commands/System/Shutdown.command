@@ -3,5 +3,5 @@
 source "$(dirname "$0")/../_common.sh"
 
 y=$(ask "Shut down the Pi? [y/N] ")
-[ "$y" = y ] && $A shutdown
+{ [ "$y" = y ] || [ "$y" = Y ]; } && $A shutdown
 finish

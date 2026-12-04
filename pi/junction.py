@@ -58,6 +58,7 @@ RESUME_RUN_CM = 5       # A line starting again past a side road of any width: p
 RESUME_EMPTY_CM = 10.0  # after at least this much road with no paint there (roads are 10 cm and wider; a dashed line's gaps
 RESUME_NOISE = 0.2      # and tape breaks are shorter). That stretch may have this share of noise.
 RESUME_EMPTY_FROM = 4.0 # The empty stretch is looked at from this far past the end (a lane end read a little short).
+GAP_PAST_CM = 1.5       # A gap feature takes back a tracked lane end at most this far past the break's near side.
 BREAK_HITS = 2          # Paint seen this many times (cm) in that stretch: the line goes on there, a break in the tape.
 RESUME_SIGHTINGS = 3    # A track's line counts as starting again once seen so in this many frames (not one stray one).
 ANGLE_CM = 15.0         # The two lines' ends of one junction, approached at an angle, can lie this far apart.
@@ -331,8 +332,10 @@ class JunctionTracker:
         # Breaks in the tape: a lane end tracked at one (confirmed while its far side was out of view) is not one.
         gaps = [f for f in feats if f.kind.startswith("gap")]
         if gaps:
+            # (Only at the break and short of it: a real lane end a little past the break, the one the walk found, stays.)
             self.tracks = [t for t in self.tracks if t.id in self.protect or not any(
-                t.kind == "end" + g.kind[3:] and abs(t.z - g.z) <= max(MATCH_CM, MATCH_SHARE * abs(g.z)) for g in gaps)]
+                t.kind == "end" + g.kind[3:] and g.z - max(MATCH_CM, MATCH_SHARE * abs(g.z)) <= t.z <= g.z + GAP_PAST_CM
+                for g in gaps)]
             feats = [f for f in feats if not f.kind.startswith("gap")]
         free = list(self.tracks)
         ratios = []

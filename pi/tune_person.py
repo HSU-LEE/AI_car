@@ -89,6 +89,7 @@ def main():
     else:
         print("\n  New registration: saving with Enter replaces the saved figure. q leaves it as it is.")
     detector = detector or PersonDetector(lf.HORIZON_Y)
+    n_saved = len(detector.views)       # u undoes only views added now (add keeps the saved ones).
     print(HELP)
     if lf.CAMERA_LOCK is None:
         print("  [warning] Exposure is not locked. Run aicar calibrate first for steadier results.\n")
@@ -142,8 +143,11 @@ def main():
                 elif key == "t":
                     auto = None if auto else AutoViews(detector)
                 elif key == "u":
-                    detector.undo()
-                    note = f"Last view undone ({len(detector.views)} left)"
+                    if len(detector.views) > n_saved:
+                        detector.undo()
+                        note = f"Last view undone ({len(detector.views)} left)"
+                    else:
+                        note = "Nothing added this time to undo (the saved views stay)"
                 elif key in ("\n", "\r"):
                     if detector.views:
                         detector.save()

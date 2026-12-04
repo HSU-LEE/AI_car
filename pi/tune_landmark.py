@@ -11,7 +11,8 @@ Crosswalk: put the car on the lane before the crosswalk and drag a box around it
        little nearer and drag again, two or three times. _to_crosswalk() and _pass_crosswalk() use them.
        to_crosswalk() and pass_crosswalk() stay as they are.
 Line: drag boxes around lane lines, in a few places (straight, curve, under bright lights). The reflection
-       cut is then set to how crisp this venue's paint is. The other filters stay on.
+       cut is then set to how crisp this venue's paint is, for when the reflection filter runs (lane_follow
+       REFLECT_ON: by default only for white lines; black tape has it off).
 Stop: stand the car where it should stop and pick one of the line shapes listed (tune_stop.py: no boxes).
 
 Left: camera with what is found now. Right: the registered views so far.
@@ -157,6 +158,7 @@ def main():
     path = {"light": landmarks.LIGHT_FILE, "crosswalk": landmarks.XWALK_FILE, "line": landmarks.LINE_FILE}[kind]
     saved = cls.load() if args.add else None
     model = saved or cls()
+    n_saved = len(model.samples if kind in ("light", "line") else model.views)    # u undoes only what is added now.
     count = lambda: len(model.samples) if kind in ("light", "line") else len(model.views)
     print(f"\n  {'Adding to the saved' if saved else 'New'} {kind}{f' ({count()} saved)' if saved else ''}. Enter saves, q leaves the saved one as it is.")
     print(HELP[kind])
@@ -230,12 +232,14 @@ def main():
                         note = f"Added: {note}"
             for key in stream.read_keys(terminal=False).lower() + (os.read(sys.stdin.fileno(), 1).decode(errors="ignore").lower() if select.select([sys.stdin.fileno()], [], [], 0)[0] else ""):
                 if key == "u":
-                    if kind in ("light", "line") and model.samples:
+                    if kind in ("light", "line") and len(model.samples) > n_saved:
                         model.samples.pop()
                         note = f"Last one undone ({count()} left)"
-                    elif kind == "crosswalk" and model.views:
+                    elif kind == "crosswalk" and len(model.views) > n_saved:
                         model.views.pop()
                         note = f"Last one undone ({count()} left)"
+                    else:
+                        note = "Nothing added this time to undo (the saved ones stay)"
                 elif key in ("\n", "\r"):
                     if not count():
                         note = "Nothing registered yet, nothing to save"

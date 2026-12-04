@@ -189,7 +189,7 @@ cmd_track() {
 
 cmd_config() {
     # Every setting in one place: what the Pi keeps, what this Mac keeps, and the switches in the code.
-    run "cd ~/$REMOTE && echo '[calib.json] servo calibration (motor_min is not read; the lowest speed is MOTOR_MIN in lane_follow.py)'; cat calib.json 2>/dev/null || echo '  (none)'; echo
+    run "cd ~/$REMOTE && echo '[calib.json] servo calibration (steer_trim is a servo angle: with STEER_INVERT its sign is the opposite of aicar trim / tune-center; motor_min is not read)'; cat calib.json 2>/dev/null || echo '  (none)'; echo
          echo '[vision.json] lines/camera'; cat vision.json 2>/dev/null || echo '  (none - automatic)'; echo
          echo '[start button / LED] (button.json; change: aicar button ...)'; $PY start_button.py show 2>/dev/null | sed 's/^/  /'
          if [ -w /sys/class/leds/ACT/trigger ]; then echo '  LED permission: set'; else echo '  LED permission: not set (aicar led setup)'; fi
@@ -362,8 +362,8 @@ cmd_end_report() {
         done
     done
     [ ${#dirs[@]} -gt 0 ] || die "No drive logs or recordings on the Pi yet"
-    ensure_mac_venv
-    "$ROOT/.venv/bin/python" "$ROOT/tools/end_report.py" "${dirs[@]}"
+    local py="$ROOT/.venv/bin/python"; [ -x "$py" ] || py=python3      # (Standard library only: no venv needed.)
+    "$py" "$ROOT/tools/end_report.py" "${dirs[@]}"
 }
 
 cmd_fetch() {
@@ -516,6 +516,11 @@ autonomous() {
         local a given=0
         for a in ${args[@]+"${args[@]}"}; do [[ "$a" == --button || "$a" == --button=* ]] && given=1; done
         [ $given = 1 ] || args+=(--button auto)
+        # With the start button off on the Pi (and no --button given), the car drives as soon as the code is on it.
+        if [ $given = 0 ] && [ -t 0 ] && run "grep -q '\"enabled\": *false' ~/$REMOTE/button.json 2>/dev/null"; then
+            local yn; read -r -p "  The start button is off: the car drives at once. Ready? [y/N] " yn
+            [ "$yn" = y ] || [ "$yn" = Y ] || die "Cancelled"
+        fi
     fi
     drive_log_on || args+=(--no-log)
     run "$DRIVING" && die "A drive is already running. View: aicar log   Stop: aicar stop"
@@ -560,15 +565,17 @@ cmd_log() {
     fi
     wait "$tp" 2>/dev/null
     rc=$?
-    trap - INT
     if [ $interrupted = 1 ]; then
+        trap '' INT     # A second Ctrl+C must not cut off the stop being sent.
         echo; echo "Stopping..."
         run "bash ~/$REMOTE/stop_all.sh; echo; tail -n 3 ~/$REMOTE/drive.log" ||
             red "Cannot reach the Pi, so the stop was not sent. As soon as it reconnects: aicar stop"
+        trap - INT
     elif [ $rc = 255 ]; then
         echo; red "Lost the connection to the Pi. The car keeps driving on the Pi."
         echo "  Once reconnected, view: aicar log   stop: aicar stop"
     fi
+    trap - INT
 }
 
 # --- Wi-Fi ---
@@ -676,7 +683,7 @@ AICAR commands  (in a Mac terminal: aicar <command>)
   focus                  only measure the sharpest focus (car on the track). Not saved; driving stays at about 15 cm
   track [white|black]    track color: white = white lines on a black floor, black = black lines on a white floor (asks if not given)
   tune-center            set the servo center with the keyboard (s saves)
-  trim <deg>             move the servo center by this much and save (for example aicar trim -0.5)
+  trim <deg>             move the wheels' center by this much and save, negative = left (for example aicar trim -0.5)
   tune-white             set the line threshold (watching the browser, w/s, Enter saves)
   tune-light             set the traffic light thresholds (watching the browser, w/s e/d r/f, Enter saves)
   person [new|add]       register the LEGO figure anew / add views (asks if not given). Stand it in the box and turn it; views are taken by themselves, Enter saves. Stop position and delays are in course.py
@@ -722,10 +729,10 @@ case "$cmd" in
     ssh)         run_tty "cd ~/$REMOTE; exec bash -l" ;;
     check)       run "$(in_dir "$PY check_env.py")" 2>&1 | grep -E '^  (OK|FAIL)|Camera' ;;
     test-vision) ensure_mac_venv; "$ROOT/.venv/bin/python" "$ROOT/tests/test_vision.py" ;;
-    reboot)      run "sudo reboot" 2>/dev/null; green "Rebooting. Reconnect in about a minute." ;;
+    reboot)      run "sudo reboot" 2>/dev/null; green "Rebooting (if the Pi got the command). Reconnect in about a minute." ;;
     fast-boot)   [ -z "${1:-}" ] || [ "$1" = undo ] || die "Usage: aicar fast-boot [undo]"
                  cmd_push && run_tty "bash ~/$REMOTE/fast_boot.sh ${1:-}" ;;
-    shutdown)    run "sudo shutdown -h now" 2>/dev/null; green "Shutting the Pi down. Unplug the power once the green LED is off." ;;
+    shutdown)    run "sudo shutdown -h now" 2>/dev/null; green "Shutting the Pi down (if it got the command). Unplug the power once the green LED is off." ;;
 
     drive-keys)  not_driving; [ -z "${1:-}" ] || is_num "$1" 0 1 || die "Usage: aicar drive-keys [max speed 0 to 1]"
                  cmd_push && run_tty "$(in_dir "$PY drive_keys.py ${1:+--max-speed $1}")" ;;
@@ -735,8 +742,9 @@ case "$cmd" in
     drive)       # An empty or wrong speed must never reach the Pi: "car.py drive  1" would read the seconds as full speed.
                  is_num "${1:-}" -1 1 || die "Usage: aicar drive <speed -1 to 1> [seconds 0 to 10]"
                  [ -z "${2:-}" ] || is_num "$2" 0 10 || die "Usage: aicar drive <speed -1 to 1> [seconds 0 to 10]"
-                 not_driving; run_tty "$(in_dir "$PY car.py drive $1 ${2:-1}")" ;;     # A terminal: Ctrl+C stops it on the Pi.
-    test)        not_driving; run_tty "$(in_dir "$PY car.py test")" ;;
+                 not_driving; cmd_push >/dev/null || exit 1      # (The Pi's car.py as the Mac's: motor direction, checks.)
+                 run_tty "$(in_dir "$PY car.py drive $1 ${2:-1}")" ;;     # A terminal: Ctrl+C stops it on the Pi.
+    test)        not_driving; cmd_push >/dev/null || exit 1; run_tty "$(in_dir "$PY car.py test")" ;;
     stop)        cmd_stop ;;
 
     view)        autonomous "" "$@" ;;
@@ -748,7 +756,8 @@ case "$cmd" in
     track)       cmd_track "$@" ;;
     tune-center) not_driving; cmd_push && run_tty "$(in_dir "$PY tune_center.py")" ;;
     trim)        is_num "${1:-}" -20 20 || die "Usage: aicar trim <degrees -20 to 20, negative = left> (the saved trim stays within -20 to 20)"
-                 not_driving; run_tty "$(in_dir "$PY car.py trim $1")" ;;
+                 not_driving; cmd_push >/dev/null || exit 1      # (The trim's sign is car.py's: the Mac's version.)
+                 run_tty "$(in_dir "$PY car.py trim $1")" ;;
     tune-white)  not_driving; cmd_push && open_stream && run_tty "$(in_dir "$PY tune_white.py")" ;;
     tune-light)  not_driving; cmd_push && open_stream && run_tty "$(in_dir "$PY tune_light.py")" ;;
     person)      cmd_person "$@" ;;

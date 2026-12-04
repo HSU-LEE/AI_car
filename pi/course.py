@@ -231,7 +231,9 @@ def wait_green(max_sec=10, min_sec=0.0, speed=0.0):
     return _step("wait", 0.0, None, "green", min_sec=min_sec, max_sec=max_sec, speed=speed)
 
 
-def wait(sec=None, until="clear", min_sec=0.0, max_sec=None, hold_sec=0.0, speed=0.0):
+def wait(sec=None, until=_MISSING, min_sec=0.0, max_sec=None, hold_sec=0.0, speed=0.0):
+    if until is _MISSING:       # wait(3) is 3 seconds; wait() alone waits for the way in front to clear.
+        until = None if sec is not None else "clear"
     return _step("wait", 0.0, sec, until, min_sec=min_sec, max_sec=max_sec, speed=speed, hold_sec=hold_sec)
 
 
@@ -536,6 +538,8 @@ def _apply_common(name, out, extra):
     for st in steps:
         st = dict(st)
         is_main = _same(st, main)
+        if is_main and "until" in extra and until not in ("junction", "end") and "cm" not in extra:
+            st["cm"] = None     # A default cm= (go()'s) belongs to a junction; another until has no distance of its own.
         for k, v in extra.items():
             if not is_main and k not in _EVERY_STEP:
                 continue

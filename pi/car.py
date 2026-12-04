@@ -340,7 +340,7 @@ def main():
             car.steer(float(sys.argv[2]))
             pulse = 1500 + car.servo.angle / 90 * 1000
             print(f"command {float(sys.argv[2]):+.0f} -> servo angle {car.servo.angle:+.1f} deg (pulse {pulse:.0f} us) | "
-                  f"trim {STEER_TRIM:+.1f}, scale {STEER_SCALE}, invert {STEER_INVERT}")
+                  f"trim {steer_terms(STEER_TRIM):+.1f} (negative = left), scale {STEER_SCALE}, invert {STEER_INVERT}")
             sleep(1)
             car.center()    # Return to center after the check.
             sleep(0.5)

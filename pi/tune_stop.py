@@ -14,7 +14,8 @@ are kept with it, so a like shape elsewhere is not taken for it.
     Enter           save and quit           q           quit without saving   (on the page: press twice)
 
 Then push the car by hand: the page shows how far each registered point still is, and STOP HERE at its place.
-A shape marked (!) is seen standing still but not as driving sees it (the reflection test drops it): pick another if you can.
+A shape marked (!) is seen standing still but not as driving sees it (the reflection test drops it, when that runs: white
+lines): pick another if you can.
 """
 import statistics
 import os
@@ -99,14 +100,16 @@ def main(add=False):
             det.now = drive_det.now = time.monotonic()      # lane_end's hold times run on it.
             _, _, view = det(frame, draw=True)
             listed = shapes(det, frame)[:9]
-            lf.REFLECT_SHARP = drive_sharp
-            try:
-                drive_det(frame, draw=False)
-                driving = shapes(drive_det, frame)
-            finally:
-                lf.REFLECT_SHARP = None
-            unseen = {k for k, (kind, z, _) in enumerate(listed)
-                      if not any(kd == kind and abs(zd - z) <= MATCH_CM for kd, zd, _ in driving)}
+            unseen = set()
+            if lf.reflect_on():     # (With the reflection filter off, as for black tape, driving sees the same.)
+                lf.REFLECT_SHARP = drive_sharp
+                try:
+                    drive_det(frame, draw=False)
+                    driving = shapes(drive_det, frame)
+                finally:
+                    lf.REFLECT_SHARP = None
+                unseen = {k for k, (kind, z, _) in enumerate(listed)
+                          if not any(kd == kind and abs(zd - z) <= MATCH_CM for kd, zd, _ in driving)}
             for k, (kind, z, deg) in enumerate(listed):
                 y = int(min(lf.screen_y(z), lf.FRAME_H - 4))
                 lf.chip(view, f"{k + 1} {landmarks.StopModel.describe(kind, z, deg)}{' (!)' if k in unseen else ''}",

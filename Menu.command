@@ -202,7 +202,7 @@ menu_register() {
         '#표지' \
         '3|신호등 등록|빨간불, 초록불에 상자|v=$(ask_pick "new 또는 add (엔터 = new): " new new add) && $A light "$v"' \
         '4|횡단보도 등록|줄무늬에 상자, 2~3가지 거리에서|v=$(ask_pick "new 또는 add (엔터 = new): " new new add) && $A crosswalk "$v"' \
-        '5|차선 등록|선 조각에 상자, 반사광 기준 자동|v=$(ask_pick "new 또는 add (엔터 = new): " new new add) && $A line "$v"' \
+        '5|차선 등록|선 조각에 상자 (반사광 필터가 켜졌을 때 그 기준; 검은 테이프는 필터 꺼짐)|v=$(ask_pick "new 또는 add (엔터 = new): " new new add) && $A line "$v"' \
         '6|정지 지점 등록|차를 멈출 자리에 놓고 보이는 선 모양 번호 고르기 (go_to용)|v=$(ask_pick "new 또는 add (엔터 = new): " new new add) && $A stoppoint "$v"'
 }
 
@@ -269,7 +269,7 @@ race_check() {
 help_screen() {
     header "도움말"
     section "처음 쓸 때"
-    say "1. 차 전원을 켜고 맥을 같은 와이파이(또는 차 핫스팟 AICAR-AP)에 연결합니다."
+    say "1. 차 전원을 켜고 맥을 같은 와이파이(또는 차 핫스팟: 설치 때 정한 이름)에 연결합니다."
     say "2. 4 설정 → 0 자동 보정 (경기장마다 한 번)."
     say "3. 2 자율주행 → 6 인식만 보기로 선이 잘 잡히는지 봅니다."
     say "4. g 자율주행 시작. 버튼 출발이 켜져 있으면 차의 버튼을 누릅니다."

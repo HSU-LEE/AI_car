@@ -93,9 +93,9 @@ LINE_COLOR = "white"    # Track type. "white": white line on a black floor. "bla
 WHITE_THR = None        # Brightness above the floor that counts as a white line. None means automatic.
 WHITE_MIN = 35          # Auto mode never goes below this, so noise on an empty floor is not taken as a line.
 TOPHAT_K = 23           # A bright blob thicker than this is not a line (reflection, floor outside the mat), in half-resolution px. [narrow FOV 35]
-REFLECT_ON = False      # The reflection filter (below) at all. Off: on black tape on a white floor a ceiling light's glare is
-                        # bright, so it is never in the (inverted) line mask; the filter only ever removed real tape there
-                        # (a short piece before a break or a junction, softer-edged than its cut). True turns it back on.
+REFLECT_ON = None       # The reflection filter (below). None: on for white lines, off for black tape (LINE_COLOR): on a white
+                        # floor a ceiling light's glare is bright, so it is never in the (inverted) line mask, and the filter
+                        # only removed real tape there (a short piece before a break or a junction). True / False: always.
 REFLECT_SHARP = 0.34    # Ceiling-light reflections on a glossy mat look like white lines but have soft, blurred edges. A blob whose edge steepness
                         # (90th percentile edge gradient / its contrast with the floor) is below this is dropped. None turns it off. Tape measured 0.37-0.5, reflections 0.18-0.33.
                         # calibrate.py measures it on the venue (vision.json reflect_sharp overrides this).
@@ -240,7 +240,7 @@ LANEEND_LINE_GAP = 20.0 # When no line end is found, it is taken this far before
                         # the real gap measured. Recordings 20261109: 19-22 cm.
 LANEEND_FRAMES = 4      # The line end must be found this many frames in a row before it counts.
 LANEEND_GAP = 4         # Walking up along the lane line, this many empty rows in a row end it,
-LANEEND_BRIDGE_CM = 8.5 # unless the line goes on within this much floor past the break (a break in the tape, not an end:
+LANEEND_BRIDGE_CM = 7.5 # unless the line goes on within this much floor past the break (a break in the tape, not an end:
 LANEEND_BRIDGE_RUN_CM = 3.0     # paint again where it would run, for this much floor in a row: more than a line across).
 LANEEND_TOL = 0.06      # The line is looked for this far either side of where it should be, in lane widths (at least 4 px).
 LANEEND_DRIFT = 3.0     # While walking up a lane line, it may bend this many px per row and still be the same line (a curve).
@@ -424,6 +424,11 @@ def speed_arg(text):
     if not (0.0 <= v <= 1.0):       # (NaN fails this too)
         raise argparse.ArgumentTypeError(f"speed must be 0 to 1 ({text})")
     return v
+
+
+def reflect_on():
+    """Whether the reflection filter runs: REFLECT_ON, or with None, for white lines only."""
+    return LINE_COLOR != "black" if REFLECT_ON is None else bool(REFLECT_ON)
 
 
 def lost_hold(speed):
@@ -1067,8 +1072,8 @@ class LaneDetector:
         2. Otherwise, standing still, a spot judged a reflection in the last GLARE_KEEP seconds of driving is still one.
         3. Otherwise the edge test (REFLECT_SHARP, capped at REFLECT_FALLBACK_MAX) in the near part of the ROI.
         """
-        if not REFLECT_ON:
-            return []       # The filter is off (REFLECT_ON): every blob is kept.
+        if not reflect_on():
+            return []       # The filter is off (REFLECT_ON, or black tape): every blob is kept.
         n, labels, stats, cents = comps
         now = self.now
         gray = None
@@ -1518,8 +1523,9 @@ class LaneDetector:
                 k = j
                 while k + 1 < len(rows) and on[k + 1]:
                     k += 1
-                if k + 1 >= len(rows) or floor_cm(top + rows[k]) - floor_cm(top + rows[j]) >= LANEEND_BRIDGE_RUN_CM:
-                    return j
+                run = floor_cm(top + rows[k]) - floor_cm(top + rows[j])
+                if run >= LANEEND_BRIDGE_RUN_CM or (k + 1 >= len(rows) and run >= LANEEND_BRIDGE_RUN_CM / 2):
+                    return j        # (Going on out of the top of the view: half the run is enough to tell.)
         return None
 
     def end_continues(self, top, last, side, curve):
@@ -2659,7 +2665,8 @@ class CourseRunner:
     def step(self):
         step = self.course[self.idx] if self.idx < len(self.course) else None
         if step is not None and step["angle"] is None:     # right()/left() default: the largest angle the car can steer.
-            step = dict(step, angle=AUTO_STEER_MAX if step["do"] == "right" else -AUTO_STEER_MAX)
+            full = {"right": AUTO_STEER_MAX, "left": -AUTO_STEER_MAX}     # (Any other action: straight ahead, not full lock.)
+            step = dict(step, angle=full.get(step["do"], 0.0))
         return step
 
     @property
@@ -2673,6 +2680,8 @@ class CourseRunner:
         self.blind_top_y = None
         self.entered = False    # next(): Enter counts only once this action is running.
         self.count = 0          # nth=: how many of this action's until events have passed so far.
+        if self.idx > 0 and self.course[self.idx - 1]["do"] == "back" and hasattr(self, "jw"):
+            self.forget_shapes()    # After back(): the distance reversed is only roughly counted (as after a back-up).
         if getattr(self, "jw", None) is not None:
             self.jw.fired = None
             self.jw.tracker.protect = set()
@@ -3012,8 +3021,9 @@ class CourseRunner:
                 self.sw.tracker.tracks = []
             return
         for w in (self.jw, self.sw):
-            if w is not None:
-                w.tracker.tracks = []
+            if w is not None:       # (A used junction's own tracks stay: it must not count again, ghosts alone are rough.)
+                used = w.used_ids if w is self.jw else w.used
+                w.tracker.tracks = [t for t in w.tracker.tracks if t.id in used]
         if self.jw is not None:
             self.jw.fired = None
             self.jw.tracker.protect = set()
@@ -3089,7 +3099,8 @@ class CourseRunner:
                 reason = "time" if elapsed >= step["sec"] else None
             elif step["sec"] is not None and elapsed >= step["sec"]:
                 reason = "time"     # wait() keeps both, and ends on whichever comes first.
-            elif step["max"] is not None and elapsed >= step["max"] and not (self.needs_light() and self.red_seen):
+            elif step["max"] is not None and elapsed >= step["max"] and not (self.needs_light() and self.red_seen) \
+                    and not self.run_out:       # (cm=: the last stretch has its own limit, LANEEND_MAX_SEC)
                 # wait_green: max_sec is for a red light that was never found. Once red is seen, the car waits for green, however long.
                 reason = "max time"
             elif (step.get("deg") and self.turned is not None and elapsed >= step["min"]
@@ -3657,6 +3668,8 @@ class Driver:
             steering.prev_t += dt
         level, seen_t, idx = self.approach
         self.approach = (level, seen_t + dt, idx)
+        if self.back is not None:       # Stopped mid back-up: what it reversed is behind it, as a finished one does.
+            self.course.forget_shapes()
         self.back, self.lost_since, self.cw_since = None, None, None
         self.speed = 0.0
 
@@ -4494,7 +4507,8 @@ def main():
     print(calibration_note())
     print("Traffic light:", f"registered ({', '.join(sorted(LIGHT_MODEL.colors()))})" if LIGHT_MODEL else "not registered (color thresholds)",
           "| crosswalk:", f"registered ({len(XWALK_MODEL.views)} views)" if XWALK_MODEL else "not registered",
-          "| lines:", f"registered (reflection cut {LINE_MODEL.reflect_cut():.2f})" if LINE_MODEL else "not registered",
+          "| lines:", (f"registered (reflection cut {LINE_MODEL.reflect_cut():.2f}" + ("" if reflect_on() else ", filter off for black tape") + ")")
+          if LINE_MODEL else "not registered",
           "| stop points:", ", ".join(STOP_MODEL.names()) if STOP_MODEL else "none")
     print("Lane:", LANE_MODEL, "| junction check:", "on" if JUNCTION_TRACK_ASSIST else "off",
           "(false junctions and false lane ends only; steering stays with the band points)" if JUNCTION_TRACK_ASSIST and LANE_MODEL != "track" else "")

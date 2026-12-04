@@ -12,7 +12,7 @@ Steps
   2. Focus           fixed at lf.LENS_POSITION (about 15 cm), not measured
   3. Exposure        settle auto exposure and white balance, then lock them. Shorten exposure so the white line does not blow out, and keep the exposure time at or below MAX_EXPOSURE_US so the line does not blur while driving. Gain makes up any missing brightness.
   4. Reflections     ceiling lights reflected on a glossy mat look like white lines with soft edges. Measure how crisp the lane tape is
-                     and how soft the reflections are, and set the cut between them (REFLECT_SHARP). Reflections are left out from here on
+                     and how soft the reflections are, and set the cut between them (REFLECT_SHARP). Reflections are left out from here on when the reflection filter runs (REFLECT_ON: white lines by default)
   5. Lane width and vanishing point   measure both line positions in each band and fit the perspective model (LANE_WIDTH_PX, HORIZON_Y)
   6. Camera center   assume the car is in the middle of the lane and record where the lane center falls at the bottom of the frame (CAMERA_X)
   7. Check           detect again with the values to be saved and write the result view to calib_view.jpg
