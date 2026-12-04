@@ -2574,6 +2574,26 @@ class Steering:
         return self.output(self.lane(offset, heading, now), now)
 
 
+def crosswalk_at(step, n=0):
+    """A crosswalk action with cm=: the same action with the at= height where the crosswalk's near edge is cm ahead of
+    the car front (plus the slide after the motor stops, so the car comes to rest there). Its cm= is kept as xwalk_cm."""
+    cm = float(step["cm"])
+    speed = step.get("speed") if step.get("speed") is not None else BASE_SPEED
+    lead = STOP_SLIDE_SEC * MOTOR_CM_PER_CMD * max(float(speed), 0.0)
+    z = cm + lead - LANEEND_OFFSET_CM       # Floor distance from the camera's zero, as floor_cm gives it.
+    k = CAMERA_F * LANE_CM / LANE_WIDTH_PX * max(342 - HORIZON_Y, 1.0)     # floor_cm(y) = k / (y - HORIZON_Y)
+    y = HORIZON_Y + k / max(z, 1e-6)
+    near, far = view_near_cm(), floor_cm(FRAME_H * ROI_TOP) + LANEEND_OFFSET_CM
+    if y > FRAME_H - 1:
+        print(f"[warning] step {n}: cm={cm:g} is nearer than the camera sees the floor (about {near:.0f} cm from the car "
+              f"front): it stops when the crosswalk reaches the bottom of the view")
+        y = FRAME_H - 1
+    elif y < FRAME_H * ROI_TOP:
+        print(f"[warning] step {n}: cm={cm:g} is farther than the crosswalk is read (about {far:.0f} cm): it stops at that distance")
+        y = FRAME_H * ROI_TOP
+    return dict(step, at=round(y / FRAME_H, 4), cm=None, xwalk_cm=cm)
+
+
 def view_near_cm():
     """The nearest floor in view, cm from the car front (the frame bottom), from the calibration."""
     return floor_cm(FRAME_H - 1) + LANEEND_OFFSET_CM
@@ -2632,6 +2652,10 @@ class CourseRunner:
         # go() / to_junction() with neither cm= nor at=: the default lane-end distance, filled here (course.py cannot import this file).
         self.course = [dict(s, cm=LANEEND_BASE_CM) if s.get("cm_default") and s.get("cm") is None and JUNCTION_REF == "laneend" else s
                        for s in self.course]
+        # to_crosswalk(cm=) / _to_crosswalk(cm=): the crosswalk's near edge that many cm ahead of the car front, as the
+        # frame height it shows at (the camera calibration), less the slide after the stop. The at= test then does the rest.
+        self.course = [crosswalk_at(s, n) if s.get("until") in ("crosswalk", "_crosswalk") and s.get("cm") is not None else s
+                       for n, s in enumerate(self.course, 1)]
         if isinstance(start, bool) or not isinstance(start, int) or start < 1 or start > max(len(self.course), 1):
             raise ValueError(f"the start number must be 1 to {max(len(self.course), 1)} ({start})")
         for n, step in enumerate(self.course, 1):      # A cm= the camera cannot read to is held at the nearest one it can.

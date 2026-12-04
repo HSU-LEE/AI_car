@@ -88,8 +88,8 @@ def _step(do, angle, sec, until, **opt):
         raise ValueError(f"{do}(): nth must be an integer of 1 or more")
     gap = _gap(opt.get("gap"), nth, do)
     cm = opt.get("cm")
-    if cm is not None and until not in ("junction", "end"):
-        raise ValueError(f'{do}(): cm= is only for until="junction" / "end"')
+    if cm is not None and until not in ("junction", "end", "crosswalk", "_crosswalk"):
+        raise ValueError(f'{do}(): cm= is only for until="junction" / "end" / "crosswalk" / "_crosswalk"')
     if cm is not None and _bad_num(cm, 0, 60):
         raise ValueError(f"{do}(): cm must be 0 to 60 (go: from the car front to the junction point, to_end: distance past the base)")
     shift = opt.get("shift")
@@ -645,8 +645,8 @@ COURSE = _flat([
     follow(4, steer=5),
     go(steer=5),
     follow(4, steer=5),
-    _to_crosswalk(0.85, nth=1, gap=1.5),
-    follow(0.25),
+    _to_crosswalk(cm=10, nth=1, gap=1.5),
+    follow(0.5),
     wait_green(),
     pass_crosswalk(),
     follow(1.25),
