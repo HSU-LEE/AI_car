@@ -36,7 +36,8 @@ AGREE_CM = 1.5          # Since its first sighting a track must have come closer
 AGREE_SHARE = 0.08      # + AGREE_SHARE of that distance (perspective and odometry errors). A still reflection does not.
 AGREE_RATIO = (0.55, 1.6)   # Or, over AGREE_MIN_CM driving and more, came closer by this share of it: the odometer's scale
 AGREE_MIN_CM = 3.0          # is only a guess (motor command), so a real line coming closer 20 % slower still counts.
-RATIO_MIN_CM = 5.0      # Tracks followed over this much driving tell the odometer how far the car really went (ratio).
+RATIO_MIN_CM = 5.0      # Tracks followed over this much driving tell the odometer how far the car really went (ratio),
+RATIO_WINDOW_CM = 15.0  # from their sightings over the last this much driving.
 CONFIRM_HITS = 3        # Sightings before a track counts,
 CONFIRM_CM = 3.0        # over at least this much driving,
 LOSE_CM = 4.0           # and a track not seen for this much driving while it should be in view is dropped (not confirmed yet).
@@ -45,12 +46,13 @@ GROUP_CM = 8.0          # Lane ends this close to each other are one junction.
 CROSS_GAP = (2.0, 45.0) # A line across this far (cm) past a junction's lane ends is its far side: the crossing road is not
                         # the same width everywhere (10 to 30 cm measured on the track), so any width in this range counts.
 ROAD_CM = 20.0          # The crossing road's width: a line across is its far edge, this far past the near one.
-EVENT_NEAR_CM = 17.0    # Without cm= and at=: a junction counts when its near edge is this close (the line across at
-                        # JUNCTION_Y, where the band test counted it).
+EVENT_NEAR_CM = 17.0    # Without cm= and at=: a junction counts when its near edge is this close (where v1's band test
+                        # counted it with the old camera view).
 EVENT_LEAD_CM = 25.0    # With cm=: it counts this much before the target, so the ruler measures the last part.
 BEHIND_CM = -15.0
 RESUME_FROM, RESUME_TO = 2.0, 12.0  # A line starts again this far (cm) past the side road (ROAD_CM past the end),
-RESUME_SHARE = 0.4      # on at least this share of those rows, near where the line would run on.       # A junction whose near edge is past the car front by more than this is behind it.
+RESUME_SHARE = 0.4      # on at least this share of those rows, near where the line would run on.
+RESUME_RUN_CM = 5       # A line starting again past a side road of any width: paint where it would run, this many cm in a row.       # A junction whose near edge is past the car front by more than this is behind it.
 
 
 class Feature:
@@ -191,30 +193,32 @@ def starts_again(det, lf, mask, line, y_end, top):
     """Whether the lane line that ends at y_end shows again a road's width farther on, where it would run (side road)."""
     z_end = lf.floor_cm(y_end)
     k = z_end * (y_end - lf.HORIZON_Y)       # floor_cm(y) = k / (y - HORIZON_Y)
-    rows = []
-    for z in np.arange(z_end + ROAD_CM + RESUME_FROM, z_end + ROAD_CM + RESUME_TO, 1.0):
-        y = lf.HORIZON_Y + k / z
-        r = int(round(y)) - top
-        if 0 <= r < mask.shape[0]:
-            rows.append(r)
-    if len(rows) < 3:
-        return False
     cs = det.frame_row_sums(mask)
     cols_n = mask.shape[1]
-    hits = 0
-    for r in rows:
+    # Every cm past the side road's narrowest width, as far as the view goes: the crossing road is 10 to 30 cm wide on
+    # the track, so the line may start again anywhere there. It does when it shows for RESUME_RUN_CM in a row.
+    run = best = 0
+    for z in np.arange(z_end + CROSS_GAP[0] + RESUME_FROM, z_end + CROSS_GAP[1] + RESUME_TO, 1.0):
+        r = int(round(lf.HORIZON_Y + k / z)) - top
+        if not 0 <= r < mask.shape[0]:
+            break
         x = int(round(line[r]))
         lo, hi = max(x - 6, 0), min(x + 7, cols_n)
-        hits += hi > lo and cs[r, hi] > cs[r, lo]
-    return hits >= RESUME_SHARE * len(rows)
+        if hi > lo and cs[r, hi] > cs[r, lo]:
+            run += 1
+            best = max(best, run)
+        else:
+            run = 0
+    return best >= RESUME_RUN_CM
 
 
 class Track:
-    __slots__ = ("id", "kind", "z", "z0", "cont", "resume", "deg", "hits", "agree", "first_s", "seen_s", "confirmed")
+    __slots__ = ("id", "kind", "z", "z0", "cont", "resume", "deg", "hits", "agree", "first_s", "seen_s", "confirmed", "hist")
 
     def __init__(self, tid, f, s):
         self.id, self.kind, self.z, self.z0, self.cont, self.resume, self.deg = tid, f.kind, f.z, f.z, f.cont, f.resume, f.deg
         self.hits, self.agree, self.first_s, self.seen_s, self.confirmed = 1, 0, s, s, False
+        self.hist = [(s, f.z)]      # Recent sightings (distance counted, z seen): the odometer's scale over the last stretch.
 
     @property
     def near(self):
@@ -286,8 +290,12 @@ class JunctionTracker:
                 ok = (abs(came - driven) <= AGREE_CM + AGREE_SHARE * driven
                       or (driven >= AGREE_MIN_CM and AGREE_RATIO[0] * driven <= came <= AGREE_RATIO[1] * driven))
                 t.agree += 1 if ok else -1
-                if ok and driven >= RATIO_MIN_CM and t.hits >= CONFIRM_HITS:
-                    ratios.append(came / driven)
+            t.hist = [h for h in t.hist if s - h[0] <= RATIO_WINDOW_CM] + [(s, f.z)]
+            s_old, z_old = t.hist[0]
+            if t.confirmed and s - s_old >= RATIO_MIN_CM:
+                # Over the last stretch only: the scale already learned before it is in these numbers, so a right scale
+                # reads 1 and stays (over the whole track the old scale would keep pulling it on).
+                ratios.append((z_old - f.z) / (s - s_old))
             t.z, t.cont, t.hits, t.seen_s = f.z, f.cont, t.hits + 1, s
             if f.deg is not None:
                 t.deg = f.deg
@@ -319,7 +327,14 @@ class JunctionTracker:
             fit = [g for g in groups if all(t.kind != "cross" for t in g)
                    and CROSS_GAP[0] <= c.z - min(t.z for t in g) <= CROSS_GAP[1]]
             if fit:
-                max(fit, key=lambda g: min(t.z for t in g)).append(c)
+                g = min(fit, key=lambda g: min(t.z for t in g))     # The nearest junction still without its far side.
+                g.append(c)
+                # The other line's end of an L or a T can stop a little short of the line across (a gap in the tape):
+                # lane ends between this junction's near edge and its line across are part of it.
+                for other in [o for o in groups if o is not g and all(t.kind != "cross" for t in o)
+                              and min(t.z for t in g) < min(t.z for t in o) < c.z]:
+                    g.extend(other)
+                    groups.remove(other)
             else:
                 groups.append([c])
         js = [Junction(g) for g in groups]
@@ -329,8 +344,8 @@ class JunctionTracker:
 class JunctionWatch:
     """until="junction" with the tracker: which junction an action ends on, and which ones are used up."""
 
-    def __init__(self):
-        self.tracker = JunctionTracker()
+    def __init__(self, near_view=4.0, far_view=60.0):
+        self.tracker = JunctionTracker(near_view, far_view)
         self.used_ids = set()
         self.ghosts = []        # Near distances of used junctions, carried on by odometry: one lost and seen again is still used.
         self.s = None
@@ -403,6 +418,7 @@ class JunctionWatch:
 
 # --- Stop points by line shape (go_to) ---
 CORNER_DEG = 25.0       # A corner matches a registered one within this many degrees.
+PASSED_CM = 2.0         # A shape this far or more past its stop place is not picked for it (the car went by it).
 CONTEXT_CM = 4.0        # A registered neighbour shape is there if one of its kind sits within this of where it should.
 
 
@@ -429,13 +445,18 @@ def listing(feats):
 class StopWatch:
     """go_to("A"): the registered shape, found among the tracked ones, and how far the car still has to go to stop by it."""
 
-    def __init__(self, model):
+    def __init__(self, model, near_view=2.0, far_view=70.0):
         self.model = model
-        self.tracker = JunctionTracker(near_view=2.0, far_view=70.0)
+        self.tracker = JunctionTracker(near_view, far_view)
         self.locks = {}         # name -> track id followed for it in this action
         self.used = set()       # Track ids a stop already happened at, or passed with nth=.
+        self.ghosts = []        # (kind, z) of those, carried on by the distance driven: one lost and found again under a
+        self.s = None           # new track id is still used.
 
     def update(self, feats, s):
+        ds = 0.0 if self.s is None else s - self.s
+        self.s = s
+        self.ghosts = [(k, z - ds) for k, z in self.ghosts if z - ds > GONE_CM]
         self.tracker.update(feats, s)
 
     def begin(self):
@@ -443,6 +464,8 @@ class StopWatch:
 
     def _fits(self, t, p):
         if t.kind != p["kind"] or t.id in self.used or not t.confirmed:
+            return False
+        if any(k == t.kind and abs(z - t.z) <= GROUP_CM for k, z in self.ghosts):
             return False
         return not (t.kind.startswith("corner") and p.get("deg") is not None and t.deg is not None
                     and abs(t.deg - p["deg"]) > CORNER_DEG)
@@ -465,7 +488,9 @@ class StopWatch:
         for t in self.tracker.tracks:
             if t.id == lock and self._fits(t, p):
                 return t
-        cands = [t for t in self.tracker.tracks if self._fits(t, p) and t.z > -10]
+        # A new pick must still be ahead of its stop place: a like shape the car is already past (beside or under it, often
+        # where the last action ended) would stop it at once.
+        cands = [t for t in self.tracker.tracks if self._fits(t, p) and t.z - p["z"] > -PASSED_CM]
         if not cands:
             return None
         best = max(cands, key=lambda t: (self._score(t, p), -abs(t.z - p["z"])))
@@ -483,3 +508,4 @@ class StopWatch:
         t = self.locks.pop(name, None)
         if t is not None:
             self.used.add(t)
+            self.ghosts += [(o.kind, o.z) for o in self.tracker.tracks if o.id == t]

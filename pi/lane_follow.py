@@ -133,7 +133,7 @@ SIGN_MIN_AREA = 400     # A red area on the floor at least this big (px) whose o
 SIGN_WHITE_SHARE = 0.1  # the lane lines and the crosswalk test. The white inside must be at least this share of the outline (a sign face, not a red object).
 STRIPES_MIN = 3         # This many stripes or more, each inside the lane (lane line on both its left and right), is a crosswalk.
                         # Then they are removed from lane detection, so a stripe is never taken as a lane line.
-LANE_WIDTH_PX = 482     # Lane width in px at the bottom of the frame (y=342). Corrected automatically when both lines are visible.
+LANE_WIDTH_PX = 482     # Lane width in px at y=342 (the nearest band's middle, near the frame bottom). Corrected automatically when both lines are visible.
                         # Converted from a measured 590 in a narrow-FOV recording. y=342 on the wide FOV is outside the old frame (closer floor).
 HORIZON_Y = 49          # Height y where the two lane lines meet. Sets how quickly the lane narrows toward the top. [narrow FOV -16]
 REF_LANE_PX = 590       # Lane width that position and heading error are measured in, from when KP and KH were tuned on the narrow FOV.
@@ -209,7 +209,8 @@ END_SPEED_SEC = 0.25    # cm=: the car's speed is measured from how the line mov
 END_LEAD_SEC = 0.05     # cm=: end this much early (at the measured speed). The reading is about 2 frames old by the time it is acted on.
 END_MIN_SPEED = 3.0     # cm=: a measured speed below this (cm/s), on a car that is being driven, is a bad reading. END_DEFAULT_SPEED is used instead.
 END_DEFAULT_SPEED = 10.0    # cm=: speed assumed (cm/s) when none could be measured and the motor command is unknown.
-MOTOR_CM_PER_CMD = 32.0     # cm=: about this many cm/s per unit of motor command, for a speed that could not be measured.
+MOTOR_CM_PER_CMD = 25.0     # cm/s per unit of motor command (measured on the track: 18.7 cm/s at 0.75), for a speed that could
+                            # not be measured. The odometer (v2 junctions, stop points) starts from it and learns the rest.
 END_SWITCH_FRAMES = 3   # cm=: before the end line is reached, this many readings in a row that agree with each other replace a reading they jump away from.
 END_FRESH_SEC = 0.15    # cm=: a reading older than this when the line is reached does not count as that line's position.
 JUNCTION_REF = "laneend" # to_junction(cm=): what it measures to. "laneend": where the lane's own line ends at the junction, the nearer side.
@@ -220,8 +221,9 @@ LANEEND_OFFSET_CM = -14.5   # Added to every line-end distance read from the cam
                         # calibrate.py --end CM measures it on the car and saves it in vision.json (laneend_offset_cm), which wins.
 # The settings below are all distances from the car front, as shown on screen (LANE END) and written as cm=.
 LANEEND_BASE_CM = 10.0  # to_junction() with no cm=: ends with the line end this far ahead. to_junction(cm=20) ends at 20 cm.
-LANEEND_MIN_CM = 4.5    # The nearest it can still be read: the frame bottom is about 2.6 cm, plus room for the 2 frames a reading is old.
-LANEEND_MAX_CM = 28.0   # The farthest it can be read and still be confirmed: the top of the view is about 31 cm. A larger cm= would end on first sight.
+LANEEND_MIN_CM = 4.5    # The nearest cm= ever: laneend_min() gives the real one from the calibration (about 16 cm now).
+LANEEND_MAX_CM = 28.0   # v1 only: the farthest it was read and confirmed with the old view (top about 31 cm). v2: LANEEND_MAX_CM_V2.
+END_JUMP_SHARE = 0.06       # The ruler's jump limits (-6..+3 cm) widen by this share of the distance read (2-3 px far off).
 LANEEND_MAX_CM_V2 = 45.0    # v2: the junction is tracked from far off (its lane end read to 60 cm and more), so cm= up to this works.
 STOP_SLIDE_SEC = 0.18   # cm= before a stop: the car slides about this long at its speed after the motor stops (measured 3.4 cm
                         # at 18.7 cm/s), so the action ends that much earlier and the car comes to rest at cm=.
@@ -256,7 +258,7 @@ BEND_MIN_PIX = 25           # Turned-away pixels needed (every other row and col
 JUNCTION_FRAMES = 3     # Consecutive frames required before a detection counts. This rejects false hits. gap and green use the same count.
 JUNCTION_LATCH_FRAMES = 2   # A junction line seen this many frames in a row, low in the frame, is remembered.
 JUNCTION_GONE_FRAMES = 2    # Remembered, then missing this many frames: it went under the car, so it counts the same as JUNCTION_FRAMES.
-BLIND_NEW_LINE_Y = 0.9      # blind_sec: a line first seen above this frame height (about 7 cm ahead of the car) that goes under the car during blind is the junction.
+BLIND_NEW_LINE_Y = 0.9      # blind_sec: a line first seen above this frame height (about 13 cm ahead of the car with the current calibration) that goes under the car during blind is the junction.
                             # Lower down it may be the start line the car stands on. Not when the last action ended on a junction: that line is still in front.
                             # One missing frame is a flicker. The count resets if the line comes back.
 JUNCTION_LOST_Y = 0.8       # The remembered line must have reached this far down the frame. A line that disappears higher up was a false line.
@@ -387,8 +389,6 @@ def course_problem(course, start=1, no_stream=False, button=False):
                 "Register: aicar stoppoint")
     if XWALK_MODEL is None and any(s.get("until") in ("_crosswalk", "_crossed") for s in course):
         return "_to_crosswalk / _pass_crosswalk need a registered crosswalk: aicar crosswalk (menu: register crosswalk)"
-    if no_stream and not button and any(s.get("until") == "enter" for s in course):
-        return "a course with next() needs the web page (leave out --no-stream) or the start button (--button on)"
     return None
 
 
@@ -841,6 +841,13 @@ class LaneDetector:
             inside = face.astype(bool) & (red == 0)
             if (val[inside] >= 150).sum() < SIGN_WHITE_SHARE * face.sum():
                 continue        # Nothing white inside: a red object, not a sign face.
+            if LINE_COLOR == "black":
+                # On a white floor the floor itself is white inside any bent red shape: only a closed red rim counts,
+                # one with a hole (the face) of that size inside it.
+                cs, hier = cv2.findContours((lab == i).astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+                holes = sum(cv2.contourArea(c) for c, h in zip(cs, hier[0]) if h[3] >= 0) if hier is not None else 0.0
+                if holes < SIGN_WHITE_SHARE * face.sum():
+                    continue
             out = face if out is None else (out | face)
         if out is None:
             return None
@@ -1185,6 +1192,8 @@ class LaneDetector:
         if bot - top < 4:
             return None
         gray = cv2.GaussianBlur(cv2.cvtColor(frame[top:bot], cv2.COLOR_BGR2GRAY), (5, 5), 0)
+        if LINE_COLOR == "black":
+            gray = 255 - gray       # Black tape: the same test as line_mask, on the inverted picture (self.thr is set on it).
         half = cv2.resize(gray, (gray.shape[1] // 2, gray.shape[0] // 2), interpolation=cv2.INTER_AREA)
         mask = tophat_ellipse(half, TOPHAT_K) >= self.thr
         hits = 0
@@ -2329,9 +2338,10 @@ class EndRuler:
         dt = 0.0 if self.t is None else min(now - self.t, 0.1)      # Capped: a stop for the LEGO figure is not driving.
         self.t = now
         z = None if y is None else floor_cm(y)
-        if z is not None and self.z is not None and not -6 < z - self.z < 3:
+        far = 0.0 if self.z is None else max(self.z, 0.0) * END_JUMP_SHARE      # Far rows: a pixel is over 1 cm.
+        if z is not None and self.z is not None and not -6 - far < z - self.z < 3 + far:
             self.jump = (self.jump + [z])[-END_SWITCH_FRAMES:]
-            if locked or len(self.jump) < END_SWITCH_FRAMES or max(self.jump) - min(self.jump) >= 3:
+            if locked or len(self.jump) < END_SWITCH_FRAMES or max(self.jump) - min(self.jump) >= 3 + far:
                 z = None    # Jumped: another line, or a misread.
             else:
                 self.reset(kind)
@@ -2454,12 +2464,37 @@ class Steering:
         return self.output(self.lane(offset, heading, now), now)
 
 
+def view_near_cm():
+    """The nearest floor in view, cm from the car front (the frame bottom), from the calibration."""
+    return floor_cm(FRAME_H - 1) + LANEEND_OFFSET_CM
+
+
+def view_far_cm():
+    """The farthest floor the detection reads, cm from the car front (the ROI top), from the calibration."""
+    return floor_cm(int(FRAME_H * ROI_TOP)) + LANEEND_OFFSET_CM
+
+
+def laneend_min():
+    """The nearest cm= kept. v2 follows the junction by the distance driven once its lane end is below the view, so it
+    stops nearer than the view reads (LANEEND_MIN_CM); v1 kept the same limit (the old view)."""
+    return LANEEND_MIN_CM
+
+
+def laneend_read_min():
+    """The nearest a lane end can still be read in the picture: lane_end needs the line in the two nearest bands below
+    the end and LANEEND_GAP rows of nothing above it, so the end must sit above the second band's middle. With the
+    camera's current calibration that is about 16 cm; nearer cm= are reached by the distance driven (v2)."""
+    h = (FRAME_H - int(FRAME_H * ROI_TOP)) / SLICES
+    return floor_cm(FRAME_H - 1.5 * h - LANEEND_GAP) + LANEEND_OFFSET_CM
+
+
 def laneend_max():
     """The farthest cm= a lane end can be stopped by (LANEEND_MAX_CM_V2 with the v2 junction tracking)."""
     return LANEEND_MAX_CM_V2 if JUNCTION_ENGINE == "v2" else LANEEND_MAX_CM
 
 
 class CourseRunner:
+    odo_speed = 0.0     # cm/s the odometer counts this frame (Driver fills it): the stop lead when no line speed is known.
     """Run COURSE actions from top to bottom.
 
     Each action ends on sec (a fixed time) or until (junction, crosswalk, new lane, lane gap, or green light),
@@ -2483,9 +2518,15 @@ class CourseRunner:
         if isinstance(start, bool) or not isinstance(start, int) or start < 1 or start > max(len(self.course), 1):
             raise ValueError(f"the start number must be 1 to {max(len(self.course), 1)} ({start})")
         for n, step in enumerate(self.course, 1):      # A cm= the camera cannot read to is held at the nearest one it can.
-            if self.uses_laneend(step) and not LANEEND_MIN_CM <= step["cm"] <= laneend_max():
-                print(f"[warning] step {n} to_junction(cm={step['cm']:g}): the lane end can be read only from {LANEEND_MIN_CM:g} to "
+            if self.uses_laneend(step) and not laneend_min() <= step["cm"] <= laneend_max():
+                print(f"[warning] step {n} to_junction(cm={step['cm']:g}): the lane end can be read only from {laneend_min():.0f} to "
                       f"{laneend_max():g} cm ahead. It ends at {self.laneend_target(step):g}cm")
+            if self.uses_laneend(step) and JUNCTION_ENGINE == "v2" and step["cm"] < laneend_read_min():
+                print(f"[note] step {n}: cm={step['cm']:g} is below the view (the lane end is read down to about "
+                      f"{laneend_read_min():.0f} cm): the last part is counted by the distance driven")
+            if step["until"] == "junction" and step.get("at") is not None and step.get("cm") is not None:
+                print(f"[warning] step {n}: at={step['at']:g} and cm={step['cm']:g} together: at= decides when the junction "
+                      f"counts, then the car still drives on until the lane end is {step['cm']:g} cm ahead. Give one of them")
         self.idx = start - 1        # Index of the action running now (from 0).
         self.step_start = None
         self.done = False
@@ -2505,23 +2546,14 @@ class CourseRunner:
         self.miss = {k: 0 for k in self.hits}      # Per event: consecutive frames it was not seen. Used to arm during blind_sec.
         self.turn_clear = 0     # Consecutive frames during a turn with no horizontal line. Used for the exit decision.
         self.count = 0          # nth=: how many of this action's until events have passed so far.
-        if getattr(self, "jw", None) is not None:
-            self.jw.fired = None
-            # cross(): straight over the junction the last action ended on. Besides finding the lane again, it ends once
-            # the car front is past the junction's far side by a lane width (the lane may not show at once over there).
-            st = self.step()
-            far = self.jw.far_side() if getattr(self, "jw_ended", False) else None
-            self.cross_until_s = (self.jw.s + far + LANE_CM if far is not None and self.jw.s is not None and st is not None
-                                  and st["do"] == "straight" and st["until"] == "lane" else None)
-            self.jw_ended = False
-        if getattr(self, "sw", None) is not None:
-            self.sw.begin()
         self.turned = None      # Turn with deg=: px the view has swung in the turn direction (YawMeter). Driver fills it every frame.
         self.paused = False     # Standing still for the LEGO figure. Driver fills it every frame.
         self.ruler = EndRuler()     # cm=: where the end line is.
-        self.jw = junction_v2.JunctionWatch() if JUNCTION_ENGINE == "v2" else None    # until="junction" by shape (v2).
+        # until="junction" by shape (v2). The tracker's view: the floor the camera reads, from the calibration.
+        self.jw = junction_v2.JunctionWatch(view_near_cm(), view_far_cm()) if JUNCTION_ENGINE == "v2" else None
         # go_to(): stop points by line shape. None without registered ones (or with an old picture-kind stops.json).
-        self.sw = junction_v2.StopWatch(STOP_MODEL) if STOP_MODEL is not None and not STOP_MODEL.old else None
+        self.sw = (junction_v2.StopWatch(STOP_MODEL, view_near_cm(), view_far_cm())
+                   if STOP_MODEL is not None and not STOP_MODEL.old else None)
         self.stop_name = None       # The stop point Driver.find_stop followed this frame.
         self.junc_used = False      # The last action ended on a junction line, so that line may still be in front of the car.
         self.gap_end = None         # gap=: after passing one, the next is not looked at until this time (set again by begin()).
@@ -2575,6 +2607,13 @@ class CourseRunner:
             self.jw_ended = False
         if getattr(self, "sw", None) is not None:
             self.sw.begin()
+        st = self.step()
+        if st is not None and st["do"] in ("left", "right"):
+            # A turn: the shapes tracked so far lie on the road before it, and the distance driven no longer moves them
+            # straight towards the car. Forgotten, so none of them counts in the new direction.
+            for w in (getattr(self, "jw", None), getattr(self, "sw", None)):
+                if w is not None:
+                    w.tracker.tracks, w.ghosts = [], []
         self.gap_end = None     # gap=: after passing one, the next is not looked at until this time.
         self.hits["lane"] = 0
         self.turn_clear = 0
@@ -2849,7 +2888,7 @@ class CourseRunner:
     @staticmethod
     def laneend_target(step):
         """Distance of the line end where the action ends: in view, so it is read, not guessed."""
-        return float(np.clip(step["cm"], LANEEND_MIN_CM, laneend_max()))
+        return float(np.clip(step["cm"], laneend_min(), laneend_max()))
 
     def stop_lead(self, speed):
         """cm=: how much earlier the action ends: the frame's age, and the slide when the next action stops the car."""
@@ -2886,14 +2925,16 @@ class CourseRunner:
 
     def end_reached(self, step):
         """cm=: the end line has come to its place. A line never measured ends at once, since nothing can be said about it."""
-        if self.ruler.z is None:
-            return True
-        speed = self.ruler.speed if self.moving and self.ruler.speed else 0.0
-        lead = self.stop_lead(speed)
-        if self.ruler.kind == "laneend":
-            return self.ruler.z + LANEEND_OFFSET_CM - lead <= self.laneend_target(step)
         near = self.jw.near_now() if self.jw is not None and self.uses_laneend(step) else None
-        if near is not None:    # v2: no lane end on the ruler, but the junction's own lane end, tracked by the distance driven.
+        if self.ruler.z is None and near is None:
+            return True
+        # The speed for the lead: measured on the line, else the odometer's (v2 often has no line reading near the end).
+        speed = (self.ruler.speed or self.odo_speed) if self.moving else 0.0
+        lead = self.stop_lead(speed)
+        if self.ruler.z is not None and self.ruler.kind == "laneend" and \
+                (near is None or abs(self.ruler.z + LANEEND_OFFSET_CM - near) <= junction_v2.GROUP_CM):
+            return self.ruler.z + LANEEND_OFFSET_CM - lead <= self.laneend_target(step)
+        if near is not None:    # (Also when the ruler read another, nearer line end than the counted junction's.)    # v2: no lane end on the ruler, but the junction's own lane end, tracked by the distance driven.
             return near - lead <= self.laneend_target(step)
         if step.get("dead_end"):        # go_end(): the line closing the lane, cm ahead of the car front.
             return self.ruler.z + LANEEND_OFFSET_CM - lead <= step["cm"]
@@ -2903,7 +2944,12 @@ class CourseRunner:
 
     def lane_gap(self):
         """How far beyond the lane end the line across lies: as measured this action, or LANEEND_LINE_GAP."""
-        return LANEEND_LINE_GAP if self.line_gap is None else self.line_gap
+        if self.line_gap is not None:
+            return self.line_gap
+        j = self.jw.fired if getattr(self, "jw", None) is not None else None
+        if j is not None and j.z_cross is not None and j.z_cross > j.z_near:
+            return j.z_cross - j.z_near     # v2: the counted junction's own road width (10 to 30 cm on the track).
+        return LANEEND_LINE_GAP
 
     def happened(self, event, now=0.0, hold=0.0):
         step = self.step()
@@ -3320,7 +3366,7 @@ class Driver:
         # Driving (person_thread): the traffic light shown on the page while not waiting for green is read in the background.
         self.view_worker = Background(self.traffic_view) if person_thread else None
         self.ends = EndWatch()      # Measurement only: where each to_junction / to_end really ended.
-        self.odo = Odometer()       # Distance driven, for the junction tracker (v2).
+        self.odo = Odometer(MOTOR_CM_PER_CMD)       # Distance driven, for the junction tracker (v2).
         self.last_cmd = 0.0
         self.lost_since = None      # Time the lane was lost.
         self.yaw, self.yaw_idx = YawMeter(), -1     # Turn angle from the camera, reset at each turn action.
@@ -3827,7 +3873,11 @@ class Driver:
             me = sys.modules[__name__]
             watch = course.jw if course.jw is not None else course.sw
             self.odo.correct(watch.tracker.ratio if watch is not None else None)    # Last frame's lines: the real distance.
-            odo_s = self.odo.update(now, self.last_cmd, course.ruler.speed)
+            cmd = 0.0 if course.paused else self.last_cmd      # Standing for the LEGO figure: not driving.
+            # A speed measured on a line is for the command it was measured at: scaled to this one (slow= changes it).
+            measured = course.ruler.assumed_speed(cmd) if course.ruler.speed else None
+            odo_s = self.odo.update(now, cmd, measured)
+            course.odo_speed = self.odo.speed
             # The shapes are read only while this action or the next one looks for a junction or a stop point (about 5 ms
             # a frame on the Pi). The tracks still move on by the distance driven meanwhile.
             near = [course.step(), course.course[course.idx + 1] if course.idx + 1 < len(course.course) else None]
@@ -3864,6 +3914,7 @@ class Driver:
         if course.paused:
             self.stand_for_person(now)
             self.det, self.junction, self.light = det, junction, light
+            self.last_cmd = 0.0     # Standing: the odometer must not count the last driving command on.
             return None, 0.0, dbg
         if step is not None and step["do"] in ("left", "right") and step.get("deg"):
             if self.yaw_idx != course.idx:
@@ -4332,7 +4383,10 @@ def main():
             if ctl:
                 for ev in button.take():
                     if sweep and ev in ("down", "tap"):
-                        continue        # A short press during the steering check does nothing: an extra tap must not cancel the start.
+                        # A short press during the steering check does nothing: an extra tap must not cancel the start.
+                        # A press still down when the check ends: its release (a tap then) must not pause the car either.
+                        ctl.swallow = ev == "down"
+                        continue
                     if sweep and (ev.startswith("count") or ev == "hold"):     # Held 1 s: cancel it, wheels to center, wait.
                         sweep = None
                         ctl.cancel(swallow=ev != "hold")     # Still held: its release must not start the car again.
@@ -4357,7 +4411,12 @@ def main():
                     if act is None:
                         continue
                     if act == "start" and driver_used:      # A fresh run of the course from the first step.
+                        old = driver
                         driver = Driver(COURSE, args.start, args.speed, obs, person_det, person_thread=PERSON_THREAD)
+                        # The earlier laps' ends and stop-point rows stay in this drive's ends.csv / stops.csv.
+                        if hasattr(old, "ends") and hasattr(driver, "ends"):
+                            driver.ends.rows = old.ends.rows + driver.ends.rows
+                            driver.stop_log = old.stop_log + driver.stop_log
                     if act == "start" and bset["sweep"]:
                         # The course clock stays stopped (paused_at kept) until the check is over.
                         driver_used = True

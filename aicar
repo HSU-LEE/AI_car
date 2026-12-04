@@ -250,7 +250,7 @@ User=pi
 WorkingDirectory=/home/pi/$REMOTE
 ExecStart=/home/pi/$REMOTE/venv/bin/python -u lane_follow.py --drive --button on
 ExecStartPost=/bin/sh -c 'echo \$MAINPID > /home/pi/$REMOTE/drive.pid'
-StandardOutput=append:/home/pi/$REMOTE/drive.log
+StandardOutput=truncate:/home/pi/$REMOTE/drive.log
 StandardError=append:/home/pi/$REMOTE/drive.log
 KillSignal=SIGINT
 TimeoutStopSec=8
@@ -492,7 +492,8 @@ cmd_log() {
                 run "touch ~/$REMOTE/.enter" < /dev/null > /dev/null 2>&1 &
             fi
         done
-        [ $interrupted = 1 ] && kill "$tp" 2>/dev/null
+        # $tp is the subshell running ssh: its ssh child goes too, or the old log keeps printing after Ctrl+C.
+        [ $interrupted = 1 ] && { pkill -P "$tp" 2>/dev/null; kill "$tp" 2>/dev/null; }
     fi
     wait "$tp" 2>/dev/null
     rc=$?
@@ -588,15 +589,15 @@ AICAR commands  (in a Mac terminal: aicar <command>)
          hold restart|keep   after a hold: run the course again from step 1, or carry on from where it stopped
          hold-sec N          seconds for a hold (1 to 10, 3 by default)
          sweep on|off        before a fresh start, turn the front wheels slowly left, right, and back to center
-         sweep-speed slow|normal|fast   how long that check takes (3, 1.8, 1.2 s)
+         sweep-speed slow|normal|fast   how long that check takes (3, 1.8, 1.2 s, after a 0.5 s pause)
          sweep-test          run the check once now (motor off)
          led on|off          show the states on the Pi's green LED: on while driving, blinks for the check, pause and presses
          press-stop on|off   while driving, pressing stops the car at once (off: only when let go)
          led-test            show every LED pattern once with its name
+         test [seconds]      print presses and the state they lead to (motor does not move)
   led setup|undo         one-time: let the drive switch the green LED (a udev rule on the Pi), or take that back
   autostart on|off|status|check   start the drive at power on, waiting for the start button: drive with no laptop at all.
                          check: let systemd check the service on the Pi without installing it
-         test [seconds]      print presses and the state they lead to (motor does not move)
   course                 edit the course (course.py) on the Mac, then aicar push
                          LANE_POINTS: "pairs" fits both lane lines as one pair (steadier), "bands" the band points as before.
                          JUNCTION_TRACK_ASSIST only drops false junctions and false lane ends
@@ -705,10 +706,10 @@ case "$cmd" in
     button)      cmd_button "$@" ;;
     replay)      cmd_replay "$@" ;;
     end-report)  cmd_end_report "$@" ;;
-    timing)      [[ "${1:-120}" =~ ^[0-9]+$ && "${2:-follow}" =~ ^(follow|go)$ ]] || die "Usage: aicar timing [frames] [follow|go]"
+    timing)      [[ "${1:-120}" =~ ^[1-9][0-9]*$ && "${2:-follow}" =~ ^(follow|go)$ ]] || die "Usage: aicar timing [frames 1+] [follow|go]"
                  run "$DRIVING" && die "A drive is running and holds the camera. aicar stop first"
                  cmd_push >/dev/null || exit 1
-                 run "$(in_dir "$PY -u frame_timing.py ${1:-120} --course ${2:-follow}")" ;;
+                 run_tty "$(in_dir "$PY -u frame_timing.py ${1:-120} --course ${2:-follow}")" ;;     # Ctrl+C ends it on the Pi too.
     led)         cmd_led "$@" ;;
     autostart)   cmd_autostart "$@" ;;
     clean-runs)  cmd_clean_runs "$@" ;;

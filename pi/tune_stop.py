@@ -14,10 +14,12 @@ are kept with it, so a like shape elsewhere is not taken for it.
     Enter (twice)   save and quit           q (twice)   quit without saving
 
 Then push the car by hand: the page shows how far each registered point still is, and STOP HERE at its place.
+A shape marked (!) is seen standing still but not as driving sees it (the reflection test drops it): pick another if you can.
 """
 import statistics
 import sys
 import termios
+import time
 import tty
 
 import cv2
@@ -48,6 +50,7 @@ def measure(cam, det, pick):
     zs, others, kinds = [], [], set()
     for _ in range(VIEW_FRAMES):
         frame = cam.capture_array()
+        det.now = time.monotonic()
         det(frame, draw=False)
         now = shapes(det, frame)
         same = [z for k, z, _ in now if k == kind and abs(z - z0) <= MATCH_CM]
@@ -78,11 +81,13 @@ def main(add=False):
         print("  [warning] Exposure is not locked. Run aicar calibrate first for steadier results.\n")
     # Standing still and picking by eye: the reflection edge test is off here. Close before a junction it reads the short
     # stubs of the lane lines and the corners of the crossing road as soft reflections and drops them (driving keeps it on).
+    drive_sharp = lf.REFLECT_SHARP
     lf.REFLECT_SHARP = None
     cam = lf.open_camera()
     stream = lf.Stream(8000, "AICAR stop points", "1-9 use that shape · n next point · u undo · Enter twice save · q twice quit",
                        confirm="\nq")
     det = lf.LaneDetector()
+    drive_det = lf.LaneDetector()       # As driving sees it (reflection test on): a shape only the still view finds is marked.
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     tty.setcbreak(fd)
@@ -90,11 +95,21 @@ def main(add=False):
     try:
         while True:
             frame = cam.capture_array()
+            det.now = drive_det.now = time.monotonic()      # lane_end's hold times run on it.
             _, _, view = det(frame, draw=True)
             listed = shapes(det, frame)[:9]
+            lf.REFLECT_SHARP = drive_sharp
+            try:
+                drive_det(frame, draw=False)
+                driving = shapes(drive_det, frame)
+            finally:
+                lf.REFLECT_SHARP = None
+            unseen = {k for k, (kind, z, _) in enumerate(listed)
+                      if not any(kd == kind and abs(zd - z) <= MATCH_CM for kd, zd, _ in driving)}
             for k, (kind, z, deg) in enumerate(listed):
                 y = int(min(lf.screen_y(z), lf.FRAME_H - 4))
-                lf.chip(view, f"{k + 1} {landmarks.StopModel.describe(kind, z, deg)}", 8 + 210 * (k % 3), max(y - 20, 0), lf.C_AT, 0.42)
+                lf.chip(view, f"{k + 1} {landmarks.StopModel.describe(kind, z, deg)}{' (!)' if k in unseen else ''}",
+                        8 + 210 * (k % 3), max(y - 20, 0), lf.C_AT, 0.42)
                 lf.dashed_hline(view, y, lf.C_AT, dash=6, gap=6)
             seen = []
             for nm in model.names():        # Each registered point: the same kind nearest its place, and how far to go.
@@ -112,7 +127,8 @@ def main(add=False):
             for k, line in enumerate(text[-12:]):
                 side.putText(line, (10, 30 + 26 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
             stream.update(lf.Canvas.hstack([view, side]))
-            shown = "  ".join(f"{k + 1}) {landmarks.StopModel.describe(kind, z, deg)}" for k, (kind, z, deg) in enumerate(listed)) or "no shape in view"
+            shown = "  ".join(f"{k + 1}) {landmarks.StopModel.describe(kind, z, deg)}{' (!)' if k in unseen else ''}"
+                              for k, (kind, z, deg) in enumerate(listed)) or "no shape in view"
             print(f"\r  [{name}] {shown}   {' | '.join(seen)}      ", end="", flush=True)
             if note:
                 print(f"\n  {note}")
@@ -129,6 +145,9 @@ def main(add=False):
                         note = "That shape did not stay in view: keep the car still and try again"
                         continue
                     note = "Registered " + model.add(name, feature, others, jtype)
+                    if k in unseen:
+                        note += ("  (!) driving does not see this shape here now (the reflection test drops it): it may be"
+                                 " missed on the way; a shape without (!) is safer")
                     added.append(name)
                     nxt = next_name(model)
                     if nxt:

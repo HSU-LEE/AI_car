@@ -33,6 +33,9 @@ MAX_EXPOSURE_US = 8000      # Exposure-time cap, in microseconds. A longer expos
 MAX_GAIN = 8.0
 CLIP_LEVEL = 250            # Brightness at or above this counts as blown out to white.
 CLIP_RATIO = 0.003          # If blown-out pixels in the lane region exceed this fraction, reduce the exposure.
+CLIP_RATIO_FLOOR = 0.05     # Black lines on a white floor: the white side is the floor, and ceiling glare on a glossy floor
+                            # is always blown out. Only a floor blown out over this share is reduced (else the tape and floor
+                            # both end up dark and the line threshold can no longer tell them apart).
 FRAMES = 30                 # Frames used for the lane measurement.
 VIEW_FILE = lf.VISION_FILE.with_name("calib_view.jpg")
 
@@ -44,8 +47,13 @@ def roi_gray(frame):
 
 def detect_track_color(frames):
     """Judge track color from floor brightness, the median of the lane region: "white" (black floor, white line) or "black" (white floor, black line)."""
-    med = float(np.median([np.median(roi_gray(f)) for f in frames]))
-    return ("black" if med > 128 else "white"), med
+    grays = [roi_gray(f) for f in frames]
+    med = float(np.median([np.median(g) for g in grays]))
+    lo = float(np.median([np.percentile(g, 3) for g in grays]))
+    hi = float(np.median([np.percentile(g, 97) for g in grays]))
+    # The lines are the few pixels far from the floor's brightness: darker ones (lo far below) are black lines on a
+    # light floor, whatever the room's light (a fixed 128 misreads a light floor in a dim room).
+    return ("black" if med - lo > hi - med else "white"), med
 
 
 REFLECT_RANGE = (0.2, 0.45)     # The cut is kept inside this range.
@@ -209,7 +217,7 @@ def calibrate_exposure(cam):
                           "AnalogueGain": gain, "ColourGains": tuple(gains)})
         frame = capture(cam, 1, settle=0.4)[0]
         clipped = float(np.mean(roi_gray(frame) >= CLIP_LEVEL))
-        if clipped <= CLIP_RATIO:
+        if clipped <= clip_limit():
             break
         if gain > 1.05:
             gain = max(1.0, gain * 0.8)
@@ -263,11 +271,18 @@ def keep_checked(saved, ok, lane_found=True):
     return {k: v for k, v in saved.items() if k not in GEOMETRY_KEYS}, dropped
 
 
+def clip_limit():
+    """The share of blown-out pixels the exposure is reduced for: white lines must keep their edges; with black lines on
+    a white floor only a blown-out floor matters (glare spots always are)."""
+    return CLIP_RATIO_FLOOR if lf.LINE_COLOR == "black" else CLIP_RATIO
+
+
 def exposure_notes(lock, clipped):
     """Warnings about the light the lock could not fix."""
     notes = []
-    if clipped > CLIP_RATIO:
-        notes.append(f"Light: the white line is still blown out ({clipped:.1%} of the lane area) at the shortest setting. "
+    if clipped > clip_limit():
+        what = "the white floor" if lf.LINE_COLOR == "black" else "the white line"
+        notes.append(f"Light: {what} is still blown out ({clipped:.1%} of the lane area) at the shortest setting. "
                      "A lamp shines straight on the mat: shade it or move the car, lines there lose their edges")
     if lock["AnalogueGain"] >= MAX_GAIN - 0.01 and lock["ExposureTime"] >= MAX_EXPOSURE_US:
         notes.append("Light: the venue is dark, so the camera is at its highest gain (grainy picture). More light on the track helps detection")

@@ -1876,7 +1876,8 @@ def _test_laneend():
                 c.update(False, t, (0.0, 0.0), False, {"near": True, "end_y": y_at(z)})
                 z -= 10.0 / 40
                 t += 1 / 40
-        check("the offset (LANEEND_OFFSET_CM) moves the shown value and the stop together", c.idx == 1 and abs(z + 2.0 - 25.0) < 0.6, f"{z:.2f}")
+        goal = lf.CourseRunner.laneend_target({"cm": 25})      # 25, or the nearest the view can read with this offset.
+        check("the offset (LANEEND_OFFSET_CM) moves the shown value and the stop together", c.idx == 1 and abs(z + 2.0 - goal) < 0.6, f"{z:.2f} (goal {goal:.1f})")
     finally:
         lf.LANEEND_OFFSET_CM = old
 
@@ -2931,7 +2932,8 @@ def test_start_checks():
     check("go_to() with no stop point registered is refused (and passes with STOP_POINTS_ON = False)",
           need_stop is not None and "not registered" in need_stop and off is None, str(need_stop))
     check("_to_crosswalk() with no crosswalk registered is refused", need_x is not None and "registered crosswalk" in need_x)
-    check("next() without the web page is refused", "next()" in (lf.course_problem(cs._flat([cs.next(), finish()]), no_stream=True) or "")
+    check("next() without the web page is allowed: Enter in the terminal (aicar go / aicar log) or the button goes on",
+          lf.course_problem(cs._flat([cs.next(), finish()]), no_stream=True) is None
           and lf.course_problem(cs._flat([cs.next(), finish()])) is None)
     check("next() without the web page but with the start button is allowed (the button is Enter)",
           lf.course_problem(cs._flat([cs.next(), finish()]), no_stream=True, button=True) is None)
@@ -4784,15 +4786,15 @@ def test_junction_v2():
     o = Odometer()
     for k in range(31):
         o.update(k / 30, 0.5)
-    check("odometer: 0.5 for 1 s at 32 cm/s per unit = 16 cm", abs(o.s - 16.0) < 1e-6, o.s)
+    check(f"odometer: 0.5 for 1 s at {o.cm_per_cmd:g} cm/s per unit", abs(o.s - 0.5 * o.cm_per_cmd) < 1e-6, o.s)
     o2 = Odometer()
     o2.update(0.0, 0.5)
     o2.update(2.0, 0.5)
-    check("odometer: a long gap (a stop) counts at most 0.1 s", abs(o2.s - 1.6) < 1e-6, o2.s)
+    check("odometer: a long gap (a stop) counts at most 0.1 s", abs(o2.s - 0.1 * 0.5 * o2.cm_per_cmd) < 1e-6, o2.s)
     o3 = Odometer()
     o3.update(0.0, 0.5)
     o3.update(0.1, 0.5, measured=20.0)
-    check("odometer: a speed measured on a line pulls the estimate", abs(o3.s - 0.1 * (0.5 * 16 + 0.5 * 20)) < 1e-6, o3.s)
+    check("odometer: a speed measured on a line pulls the estimate", abs(o3.s - 0.1 * (0.5 * 0.5 * o3.cm_per_cmd + 0.5 * 20)) < 1e-6, o3.s)
 
     def drive(tracker, feats_at, s_from, s_to, step):
         s = s_from
@@ -4874,6 +4876,105 @@ def test_road_width():
     check("a line across alone is not a junction", not any(j.real for j in tr.junctions()))
 
 
+def test_v2_paths():
+    print("\n[v2 on pictures and in the course: black tape, the line across, the stop, stop points, the odometer]")
+    import course as cs
+    import junction as J
+    from odometry import Odometer
+
+    def junction_img(line, bg, y_end=230, y_cross=196):
+        """Both lane lines ending at y_end, a line across the lane at y_cross (a T), line colour on a bg floor."""
+        img = lane_frame(y_end=y_end, bg=bg, line=line)
+        thick = max(2, round(J.TAPE_CM * (y_cross - lf.HORIZON_Y) / lf.floor_cm(y_cross)))
+        xl, xr = lane_x(y_cross)
+        cv2.rectangle(img, (int(xl) - 30, y_cross), (int(xr) + 30, y_cross + thick - 1), (line,) * 3, -1)
+        return img
+
+    found = {}
+    old = lf.LINE_COLOR
+    try:
+        for color, line, bg in (("white", 235, 30), ("black", 20, 205)):
+            lf.LINE_COLOR = color
+            d = lf.LaneDetector()
+            with quiet():
+                for k in range(5):
+                    d.now = k * 0.05
+                    d(junction_img(line, bg), draw=False)
+            found[color] = sorted({f.kind for f in J.features(d, lf)})
+    finally:
+        lf.LINE_COLOR = old
+    check("v2 shapes: a T on black tape (white floor) gives both lane ends and the line across, as on white tape",
+          {"end_L", "end_R", "cross"} <= set(found["black"]) and {"end_L", "end_R", "cross"} <= set(found["white"]), found)
+
+    # far_hline (slow= braking) follows LINE_COLOR: a black line across far off on a white floor is found.
+    old = lf.LINE_COLOR
+    try:
+        lf.LINE_COLOR = "black"
+        img = lane_frame(bg=205, line=20)
+        yf = int(H * 0.45)
+        xl, xr = lane_x(yf)
+        cv2.rectangle(img, (int(xl) - 20, yf), (int(xr) + 20, yf + 2), (20, 20, 20), -1)
+        d = lf.LaneDetector()
+        with quiet():
+            for _ in range(3):
+                d(img, draw=False)
+        far = d.far_hline(img)
+    finally:
+        lf.LINE_COLOR = old
+    check("far_hline: a black line across far off on a white floor is seen (black tape)", far is not None and abs(far - yf) < 12, far)
+
+    # The course with v2: cm= ends by the junction tracked over the distance driven, even with no line reading on the ruler.
+    old_engine, old_slide = lf.JUNCTION_ENGINE, lf.STOP_SLIDE_SEC
+    lf.JUNCTION_ENGINE, lf.STOP_SLIDE_SEC = "v2", 0.0
+    try:
+        with quiet():
+            c = lf.CourseRunner(cs._flat([cs.to_junction(cm=20, blind_sec=0), cs.stop(1), finish()]))
+        s_cm, t, end_at = 0.0, 0.0, None
+        with quiet():
+            for k in range(80):
+                z = 70.0 - s_cm
+                c.update(False, t, (0.0, 0.0), False, {"jfeatures": [J.Feature("end_R", z), J.Feature("cross", z + 30.0)] if z > 10 else [],
+                                                        "odo_s": s_cm})
+                if c.idx == 1 and end_at is None:
+                    end_at = z
+                    break
+                s_cm += 1.5
+                t += 0.05
+        check("v2 to_junction(cm=20): ends with the junction about 20 cm ahead (road 30 cm wide, no ruler reading)",
+              end_at is not None and abs(end_at - 20.0) <= 2.0, end_at)
+    finally:
+        lf.JUNCTION_ENGINE, lf.STOP_SLIDE_SEC = old_engine, old_slide
+
+    # Grouping: the other line of an L ending a little short of the line across is the same junction.
+    tr = J.JunctionTracker()
+    s_cm = 0.0
+    for k in range(8):
+        tr.update([J.Feature("end_R", 40.0 - s_cm), J.Feature("end_L", 58.0 - s_cm), J.Feature("cross", 61.0 - s_cm)], s_cm)
+        s_cm += 1.5
+    js = [j for j in tr.junctions() if j.real]
+    check("grouping: the outer line's end short of the line across joins the junction, whose near edge is the inner end",
+          len(js) == 1 and abs(js[0].z_near - (40.0 - 7 * 1.5)) < 0.5, [(j.z_near, j.z_cross, j.type) for j in tr.junctions()])
+
+    # Stop points: a like shape the car is already past is not taken for the point ahead.
+    model = types.SimpleNamespace(points={"A": {"kind": "end_L", "z": 15.0, "deg": None, "context": []}})
+    sw = J.StopWatch(model)
+    s_cm = 0.0
+    for k in range(8):
+        sw.update([J.Feature("end_L", 12.0 - s_cm), J.Feature("end_L", 60.0 - s_cm)], s_cm)
+        s_cm += 1.5
+    left, tk = sw.left("A")
+    check("go_to: a shape already past its stop place is not picked; the one ahead is", tk is not None and tk.z > 30 and left > 0,
+          (left, tk and tk.z))
+
+    od = Odometer(25.0)
+    od.update(0.0, 0.8)
+    od.update(0.05, 0.8)
+    moved = od.s
+    od.update(1.0, 0.0)
+    check("odometer: standing (command 0, the LEGO figure stop) adds no distance; driving adds speed x time",
+          abs(moved - 0.8 * 25.0 * 0.05) < 1e-9 and od.s == moved, (moved, od.s))
+
+
 def test_stop_slide():
     print("\n[cm= before a stop: ends earlier by the car's slide]")
     import course as cs
@@ -4886,8 +4987,13 @@ def test_stop_slide():
         a, b = stop_next.stop_lead(20.0), turn_next.stop_lead(20.0)
         check("before stop(): lead = speed x (frame age + slide); before a turn: frame age only",
               abs(a - 20.0 * (lf.END_LEAD_SEC + 0.18)) < 1e-9 and abs(b - 20.0 * lf.END_LEAD_SEC) < 1e-9, (a, b))
-        check("v2: cm= up to LANEEND_MAX_CM_V2 (45) is kept, v1 holds it at 28",
-              lf.CourseRunner.laneend_target({"cm": 30}) == 30.0 if lf.JUNCTION_ENGINE == "v2" else True)
+        old_engine = lf.JUNCTION_ENGINE
+        lf.JUNCTION_ENGINE = "v2"
+        v2 = lf.CourseRunner.laneend_target({"cm": 30})
+        lf.JUNCTION_ENGINE = "v1"
+        v1 = lf.CourseRunner.laneend_target({"cm": 30})
+        lf.JUNCTION_ENGINE = old_engine
+        check("v2: cm= up to LANEEND_MAX_CM_V2 (45) is kept, v1 holds it at 28", v2 == 30.0 and v1 == lf.LANEEND_MAX_CM, (v2, v1))
     finally:
         lf.STOP_SLIDE_SEC = old
 
@@ -4929,7 +5035,7 @@ def main():
     lf.STOP_SLIDE_SEC = 0.0     # The fake car stops dead: the end points below are checked without the real car's slide.
     for t in (test_corrections, test_junction_lost, test_laneend, test_end_cm, test_gap_tip, test_end_ruler, test_align_steer, test_key_inbox, test_key_route, test_web_view, test_red_search, test_tools_read_web_keys, test_saved_with_run, test_fast_math, test_lane, test_gap, test_mat_mask, test_crosswalk, test_track_color,
               test_traffic_light, test_course_logic, test_calibration, test_motor, test_turn_align_stop, test_blind_and_bundles, test_lost_and_far, test_stripes_and_crossing,
-              test_driver_smoke, test_person_detect, test_person_near_decoys, test_person_look, test_person_photos, test_person_any, test_person_in_lane, test_next, test_speed_constant, test_person_stop, test_end_watch, test_set_speed, test_set_steer, test_reflections, test_glare_motion, test_landmarks, test_line_and_stop_points, test_stop_point_details, test_no_slowdown, test_random_courses, test_same_on_every_platform, test_go_dis, test_drive_log, test_safe_settings, test_start_checks, test_lane_track, test_lane_model_locked, test_junction_assist, test_lane_end_continues, test_lane_end_other_side, test_assist_fault, test_confirm_jump, test_calibrate_end, test_lane_pairs, test_web_dashboard, test_go_end_and_gap_hold, test_sharp_bend, test_junction_point, test_course_end_stops, test_drive_fixes, test_start_button, test_end_timing, test_fast_paths, test_junction_v2, test_road_width, test_stop_slide, test_terminal_enter, test_course_docs):
+              test_driver_smoke, test_person_detect, test_person_near_decoys, test_person_look, test_person_photos, test_person_any, test_person_in_lane, test_next, test_speed_constant, test_person_stop, test_end_watch, test_set_speed, test_set_steer, test_reflections, test_glare_motion, test_landmarks, test_line_and_stop_points, test_stop_point_details, test_no_slowdown, test_random_courses, test_same_on_every_platform, test_go_dis, test_drive_log, test_safe_settings, test_start_checks, test_lane_track, test_lane_model_locked, test_junction_assist, test_lane_end_continues, test_lane_end_other_side, test_assist_fault, test_confirm_jump, test_calibrate_end, test_lane_pairs, test_web_dashboard, test_go_end_and_gap_hold, test_sharp_bend, test_junction_point, test_course_end_stops, test_drive_fixes, test_start_button, test_end_timing, test_fast_paths, test_junction_v2, test_road_width, test_v2_paths, test_stop_slide, test_terminal_enter, test_course_docs):
         t()
     passed = sum(results)
     print(f"\n{passed}/{len(results)} passed")

@@ -13,7 +13,7 @@ Settings live in button.json next to this file on the Pi, so they hold without t
   python start_button.py hold-sec 3            seconds for a long hold (1 to 10)
   python start_button.py test [seconds]        print presses and the state they lead to, without the motor
   python start_button.py sweep on | off        before a fresh start, turn the front wheels slowly left, right, and back to center
-  python start_button.py sweep-speed slow | normal | fast    how long that takes (3, 1.8, 1.2 s)
+  python start_button.py sweep-speed slow | normal | fast    how long that takes (3, 1.8, 1.2 s, after a 0.5 s pause)
   python start_button.py sweep-test            run the steering check once now (servo only, the motor stays off)
   python start_button.py led on | off          show the button states on the Pi's green LED (needs: aicar led setup)
   python start_button.py press-stop on | off   while driving, pressing stops the car at once (off: when let go)
@@ -37,7 +37,7 @@ HOLD_MIN, HOLD_MAX = 1.0, 10.0
 SWEEP_DEG = 20.0            # How far the steering check turns each way. Under the steering limit, so the servo never hits its end.
 SWEEP_SETTLE = 0.3          # Seconds at center at the end, for the servo to settle before driving.
 SWEEP_RETURN = 2.0          # The last part, right back to center, takes this many times as long as center to left.
-SWEEP_SEC = {"slow": 3.0, "normal": 1.8, "fast": 1.2}      # Whole check, settle included.
+SWEEP_SEC = {"slow": 3.0, "normal": 1.8, "fast": 1.2}      # The moving check, settle included (SWEEP_DELAY comes before it).
 SWEEP_DELAY = 0.5           # Seconds the wheels stay at center after the press, before the check moves them (hand off the car).
 
 WAIT, RUN, PAUSE = "WAIT", "RUN", "PAUSE"
@@ -83,7 +83,7 @@ def describe(s):
     if not s["enabled"]:
         return "button OFF (aicar go starts driving at once)"
     after = "start again from step 1" if s["hold"] == "restart" else "carry on from where it stopped"
-    sweep = (f"steering check before a fresh start: ON ({s['sweep_speed']}, {SWEEP_SEC[s['sweep_speed']]:g} s)"
+    sweep = (f"steering check before a fresh start: ON ({s['sweep_speed']}, {SWEEP_DELAY + SWEEP_SEC[s['sweep_speed']]:g} s)"
              if s["sweep"] else "steering check before a fresh start: OFF")
     led = "green LED: ON (on while driving)" if s["led"] else "green LED: OFF"
     stop = "pressing while driving stops at once" if s["press_stop"] else "pressing while driving stops when let go"

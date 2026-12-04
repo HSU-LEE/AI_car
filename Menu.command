@@ -159,7 +159,7 @@ menu_button() {
         '-' \
         '#출발 전 조향 확인' \
         '5|조향 확인 켜기/끄기|처음 출발할 때 앞바퀴 왼쪽→오른쪽→중앙|v=$(ask_pick "on 또는 off: " "" on off) && $A button sweep "$v"' \
-        '6|조향 확인 빠르기|slow 3초 / normal 1.8초 / fast 1.2초|v=$(ask_pick "slow, normal, fast (엔터 = normal): " normal slow normal fast) && $A button sweep-speed "$v"' \
+        '6|조향 확인 빠르기|0.5초 쉬고 slow 3초 / normal 1.8초 / fast 1.2초|v=$(ask_pick "slow, normal, fast (엔터 = normal): " normal slow normal fast) && $A button sweep-speed "$v"' \
         '-' \
         '#초록 LED' \
         '7|LED 표시 켜기/끄기|주행 중 켜짐, 조향 확인·일시정지·누름은 깜빡임|v=$(ask_pick "on 또는 off: " "" on off) && $A button led "$v"' \

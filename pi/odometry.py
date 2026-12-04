@@ -4,7 +4,7 @@ Distance comes from the motor command (cm/s per unit of command), pulled toward 
 is one (EndRuler). Steering and turns do not use this.
 """
 
-CM_PER_CMD = 32.0       # cm/s at motor command 1.0 (lane_follow.MOTOR_CM_PER_CMD).
+CM_PER_CMD = 25.0       # cm/s at motor command 1.0 (lane_follow.MOTOR_CM_PER_CMD gives the drive's).
 MEASURED_WEIGHT = 0.5   # How much a speed measured on a line counts against the one from the command.
 MIN_MEASURED = 3.0      # cm/s: a measured speed below this, while driving, is a bad reading.
 MAX_DT = 0.1            # s: a longer frame gap (a stop for the figure, a stall) is not driving.

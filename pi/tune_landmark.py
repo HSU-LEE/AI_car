@@ -17,6 +17,7 @@ Stop: stand the car where it should stop and pick one of the line shapes listed 
 Left: camera with what is found now. Right: the registered views so far.
 """
 import argparse
+import select
 import sys
 import termios
 import tty
@@ -226,7 +227,7 @@ def main():
                     if sample:
                         model.samples.append(sample)
                         note = f"Added: {note}"
-            for key in stream.read_keys(terminal=False).lower() + (sys.stdin.read(1).lower() if lf.select.select([sys.stdin], [], [], 0)[0] else ""):
+            for key in stream.read_keys(terminal=False).lower() + (sys.stdin.read(1).lower() if select.select([sys.stdin], [], [], 0)[0] else ""):
                 if key == "u":
                     if kind in ("light", "line") and model.samples:
                         model.samples.pop()
