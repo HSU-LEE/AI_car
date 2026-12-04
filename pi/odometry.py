@@ -13,7 +13,7 @@ MAX_DT = 0.5            # s: a longer frame gap is not driving (the motor watchd
                         # the figure passes command 0, so it counts nothing anyway.
 SLIDE_SEC = 0.18        # After the motor stops the car slides on about this long at its speed (lane_follow.STOP_SLIDE_SEC):
                         # counted as a slowing over twice that time, so tracked shapes stay where they are after a stop.
-SCALE_RANGE = (0.5, 1.5)    # The learned correction (lines on the floor coming closer) stays within this.
+SCALE_RANGE = (0.4, 1.6)    # The learned correction (lines on the floor coming closer) stays within this.
 SCALE_RATE = 0.1        # How far it moves toward each frame's reading (an average over about 10 frames).
 
 

@@ -3620,8 +3620,9 @@ def test_corrections():
         raised = True
     check("error with a negative speed", raised)
     check("to_junction(nth=None): the first line", cs.to_junction(nth=None)["nth"] is None)
-    check("wait: keeps both the time and the condition", cs.wait(1)["sec"] == 1 and cs.wait(1)["until"] == "clear")
-    check("describe: a wait shows time or condition", " or " in cs.describe(cs.wait(1)))
+    check("wait: keeps both the time and the condition", cs.wait(1, until="clear")["sec"] == 1 and cs.wait(1, until="clear")["until"] == "clear")
+    check("wait(sec) alone is that many seconds; wait() waits for the way to clear", cs.wait(1)["until"] is None and cs.wait()["until"] == "clear")
+    check("describe: a wait shows time or condition", " or " in cs.describe(cs.wait(1, until="clear")))
 
     with quiet():
         c = lf.CourseRunner([cs.wait(1.0, until="clear"), finish()])

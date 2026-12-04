@@ -538,8 +538,8 @@ def _apply_common(name, out, extra):
     for st in steps:
         st = dict(st)
         is_main = _same(st, main)
-        if is_main and "until" in extra and until not in ("junction", "end") and "cm" not in extra:
-            st["cm"] = None     # A default cm= (go()'s) belongs to a junction; another until has no distance of its own.
+        if is_main and "until" in extra and until != "junction" and "cm" not in extra:
+            st["cm"] = None     # A default cm= (go()'s) is a lane-end distance: another until has none (to_end's means else).
         for k, v in extra.items():
             if not is_main and k not in _EVERY_STEP:
                 continue

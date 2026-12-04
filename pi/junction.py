@@ -34,10 +34,10 @@ CONT_SHARE = 0.5        # Share of those rows with paint where the line would be
 MATCH_CM, MATCH_SHARE = 3.0, 0.15   # A reading belongs to a track within max(MATCH_CM, MATCH_SHARE * distance).
 AGREE_CM = 1.5          # Since its first sighting a track must have come closer by the distance driven, within AGREE_CM
 AGREE_SHARE = 0.08      # + AGREE_SHARE of that distance (perspective and odometry errors). A still reflection does not.
-AGREE_RATIO = (0.55, 1.6)   # Or, over AGREE_MIN_CM driving and more, came closer by this share of it: the odometer's scale
-AGREE_MIN_SHARE = 0.4       # ... and a near-agreement vote still needs at least this share of the distance: a still
-                            # reflection (about 0, a little with noise) does not pass, a car at half its command does.
-AGREE_MIN_CM = 3.0          # is only a guess (motor command), so a real line coming closer 20 % slower still counts.
+AGREE_RATIO = (0.4, 1.6)    # Or, over AGREE_MIN_CM driving and more, came closer by this share of it: the odometer's scale
+AGREE_MIN_CM = 3.0          # is only a guess (motor command), so a real line coming closer even at 0.4 of it still counts.
+AGREE_MIN_SHARE = 0.4       # A near-agreement vote too needs at least this share of the distance: a still reflection
+                            # (about 0, a little with noise) does not pass.
 RATIO_MIN_CM = 5.0      # Tracks followed over this much driving tell the odometer how far the car really went (ratio),
 RATIO_WINDOW_CM = 15.0  # from their sightings over the last this much driving.
 CONFIRM_HITS = 3        # Sightings before a track counts,
@@ -58,6 +58,7 @@ RESUME_RUN_CM = 5       # A line starting again past a side road of any width: p
 RESUME_EMPTY_CM = 10.0  # after at least this much road with no paint there (roads are 10 cm and wider; a dashed line's gaps
 RESUME_NOISE = 0.2      # and tape breaks are shorter). That stretch may have this share of noise.
 RESUME_EMPTY_FROM = 4.0 # The empty stretch is looked at from this far past the end (a lane end read a little short).
+BREAK_TO_CM = 9.0       # The break check looks at paint from RESUME_EMPTY_FROM to this far past the end.
 GAP_PAST_CM = 1.5       # A gap feature takes back a tracked lane end at most this far past the break's near side.
 BREAK_HITS = 2          # Paint seen this many times (cm) in that stretch: the line goes on there, a break in the tape.
 RESUME_SIGHTINGS = 3    # A track's line counts as starting again once seen so in this many frames (not one stray one).
@@ -171,9 +172,7 @@ def features(det, lf):
     for y, side in getattr(det, "ends_all", []):
         resume = False
         z = lf.floor_cm(y) + lf.LANEEND_OFFSET_CM
-        # Whether the line starts again past it only matters when no line across stands a road's width past this end
-        # (that already makes it a junction), so it is not looked for then.
-        # Looked for at every lane end (also when a line across lies past it: that may be the next junction's), except
+        # Whether the line starts again past it: looked for at every lane end (also when a line across lies past it: that may be the next junction's), except
         # where a crosswalk lies past the end: lines stop at its stripes and go on beyond them.
         if not model and not crosswalk_past(det, lf, z):
             line = spans[0] if side == "left" else spans[1]
@@ -246,7 +245,8 @@ def starts_again(det, lf, mask, line, y_end, top):
         x = int(round(line[r]))
         lo, hi = max(x - 6, 0), min(x + 7, cols_n)
         return bool(hi > lo and cs[r, hi] > cs[r, lo])
-    near = [paint(z) for z in np.arange(z_end + RESUME_EMPTY_FROM, z_end + RESUME_EMPTY_CM, 1.0)]
+    # (Up to BREAK_TO_CM only: a 10 cm road's far line, its end read a cm short, must not count as the line going on.)
+    near = [paint(z) for z in np.arange(z_end + RESUME_EMPTY_FROM, z_end + BREAK_TO_CM, 1.0)]
     near = [v for v in near if v is not None]
     if len(near) >= 3 and sum(near) >= BREAK_HITS:
         return None         # Paint again within the stretch a road would need: a break in the tape, not an end.
@@ -413,6 +413,9 @@ class JunctionTracker:
                     continue
             groups.append([t])
         for c in crosses:
+            if c.id in used:        # A line across already counted with a junction is that one's: it joins no other.
+                groups.append([c])
+                continue
             # The group of lane ends this line across lies past by a road's width (any width in CROSS_GAP), the nearest
             # before it, still without a line across and not used: it is that junction's far side.
             # A group whose line starts again past it (a + or a side road) has no line across of its own: a line across
@@ -446,7 +449,8 @@ class JunctionWatch:
         self.tracker.update(feats, s, raw)
 
     def used(self, j):
-        return bool(j.ids & self.used_ids) or any(abs(j.z_near - z) <= GROUP_CM for z in self.ghosts)
+        # (ANGLE_CM: the other end of one junction, approached at an angle and confirmed later, lies up to that far.)
+        return bool(j.ids & self.used_ids) or any(abs(j.z_near - z) <= ANGLE_CM for z in self.ghosts)
 
     def candidate(self):
         for j in self.tracker.junctions(self.used_ids):
@@ -574,6 +578,8 @@ class StopWatch:
             return None
         lock = self.locks.get(name)
         held = next((t for t in self.tracker.tracks if t.id == lock and self._fits(t, p)), None)
+        if held is not None:
+            self.tracker.protect = {held.id}    # The shape followed is not dropped by votes or a gap while it is.
         # A new pick must still be ahead of its stop place: a like shape the car is already past (beside or under it, often
         # where the last action ended) would stop it at once.
         cands = [t for t in self.tracker.tracks if self._fits(t, p) and t.z - p["z"] > -PASSED_CM]

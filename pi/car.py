@@ -300,8 +300,11 @@ class Car:
         self.motor.stop()
 
     def close(self):
-        """Stop the motor, center the wheels, then release the pins."""
-        self.stop()
+        """Stop the motor, center the wheels, then release the pins (each step tried even if one before failed)."""
+        try:
+            self.stop()
+        except Exception as e:
+            print(f"[error] motor stop: {e}")
         try:
             self.center()
             sleep(0.4)      # Time for the servo to reach center before PWM turns off.

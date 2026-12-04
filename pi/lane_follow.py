@@ -634,8 +634,8 @@ def draw_person(dbg, detector, at, detail=None):
     for x, y, w, h, color, shape in detector.near if detail else ():     # Candidates that did not match.
         dbg.rectangle((x, y), (x + w, y + h), C_DIM, 1)
         chip(dbg, f"c{color:.2f} s{shape:.2f}", x, y - 18, C_DIM, 0.35)
-    if detector.found:
-        f = detector.found
+    f = detector.found      # (Read once: with the person thread it can be reset meanwhile.)
+    if f:
         x, y, w, h = figure_box(f["x"], f["y"], f["w"], f["h"], f["feet"])      # The whole figure, though only its colored part was matched.
         dbg.rectangle((x, y), (x + w, y + h), C_PERSON, 2, cv2.LINE_AA)
         look = "" if f.get("look") is None else f" L{f['look']:.2f}"     # L: how much it looks like the registered figure (EMBED_MIN).
@@ -2718,8 +2718,10 @@ class CourseRunner:
         if step["do"] in ("straight", "left", "right") and step["until"] == "lane":
             # Straight through a gap, or a turn: the lane visible at the start (before the gap, before the turn) must disappear once and be found again, so the action does not end immediately.
             self.armed["lane"] = False
-        if step.get("blind") and step["until"]:
+        if step.get("blind") and step["until"] and step["until"] != "_stop":
             # Even after the blind period, do not end immediately on the line visible then. Count it again only after it has disappeared once.
+            # (Not a stop point: the one stopped at is used and never picked again, and a new one already at its place
+            # must still stop the car.)
             self.armed[step["until"]] = False
         if step["until"] is not None:
             # This action's end event starts counting fresh inside this action, so detections piled up during the previous action do not end it at once.
@@ -3010,6 +3012,15 @@ class CourseRunner:
                 if band is not None:
                     ruler.z, ruler.t, ruler.guess = floor_cm(band), now, True
 
+    def use_junction(self, j):
+        """A junction ended on or passed: used for junction actions, and its shapes for stop points too (a go_to() right
+        after must not take the junction the car stands at for its point)."""
+        if j is None:
+            return
+        self.jw.use(j)
+        if self.sw is not None:
+            self.sw.ghosts += [(t.kind, t.z) for t in self.jw.tracker.tracks if t.id in j.ids]
+
     def forget_shapes(self):
         """After a back-up: no tracked shape is trusted (the reverse distance is rough). The action looks for its junction
         or stop shape again from what it sees; used junctions stay used (their ghosts). Not in the last part of a cm= stop
@@ -3021,9 +3032,8 @@ class CourseRunner:
                 self.sw.tracker.tracks = []
             return
         for w in (self.jw, self.sw):
-            if w is not None:       # (A used junction's own tracks stay: it must not count again, ghosts alone are rough.)
-                used = w.used_ids if w is self.jw else w.used
-                w.tracker.tracks = [t for t in w.tracker.tracks if t.id in used]
+            if w is not None:       # (Used junctions stay used through their ghosts, ANGLE_CM wide.)
+                w.tracker.tracks = []
         if self.jw is not None:
             self.jw.fired = None
             self.jw.tracker.protect = set()
@@ -3137,8 +3147,9 @@ class CourseRunner:
                     # nth=: pass this one (a bend that looks like a junction) and keep going. It must vanish before the next counts.
                     print(f"\n[{self.idx + 1}] {reason} #{self.count} passed (ends at #{step['nth']})")
                     if self.jw is not None and step["until"] == "junction":
-                        self.jw.use(self.jw.fired)      # Passed: never counted again.
+                        self.use_junction(self.jw.fired)    # Passed: never counted again.
                         self.jw.tracker.protect = set()     # (No longer the one this action ends by.)
+                        self.jw.fired = None
                     if self.sw is not None and step["until"] == "_stop" and self.stop_name:
                         self.sw.use(self.stop_name)
                     self.ruler.reset(None)      # The next line is a new one.
@@ -3164,7 +3175,7 @@ class CourseRunner:
                 return
             print(f"\n[{self.idx + 1} done] {reason} ({elapsed:.1f}s)")
             if self.jw is not None and step["until"] == "junction" and self.jw.fired is not None:
-                self.jw.use(self.jw.fired)      # Ended on it: a later action must not end on the same junction.
+                self.use_junction(self.jw.fired)    # Ended on it: a later action must not end on the same junction.
                 self.jw_ended = True
             if self.sw is not None and step["until"] == "_stop" and self.stop_name:
                 lock = self.sw.locks.get(self.stop_name)
@@ -3177,7 +3188,7 @@ class CourseRunner:
                         if not j.real or self.jw.used(j):
                             continue
                         if any(abs(t.z - shape.z) <= junction_v2.GROUP_CM for t in j.tracks):     # Its ends or line across.
-                            self.jw.use(j)
+                            self.use_junction(j)
                             break
             if step["until"] == "junction" and (self.run_out or self.count >= (step.get("nth") or 1)):
                 self.junc_used = True       # Ended on the line: it is still in front of (or under) the car.
@@ -3545,6 +3556,7 @@ class Driver:
 
     def end_red_back(self, red, now):
         """That stretch of forward driving is behind the car now."""
+        self.course.forget_shapes()     # (Reversed: tracked shapes are read afresh, as after a lost-lane back-up.)
         used = sum(1 for t_end, _ in red["back"] if t_end <= now - red["back_t"])
         del self.history[len(self.history) - used:]
         red["back"], red["look"] = None, now
@@ -3957,8 +3969,8 @@ class Driver:
         if boxes:
             x, y, w, h = max(boxes, key=lambda b: b[2] * b[3])
             out["light"] = self._crop(frame, x, y, w, h, 2.5)
-        if self.person is not None and self.person.detector.found:
-            f = self.person.detector.found
+        f = self.person.detector.found if self.person is not None else None     # (Read once: the person thread resets it.)
+        if f:
             x, y, w, h = figure_box(f["x"], f["y"], f["w"], f["h"], f["feet"])
             out["person"] = self._crop(frame, x, y, w, h, 1.6)
         return {k: v for k, v in out.items() if v is not None}
@@ -4441,8 +4453,14 @@ def main():
     car = cam = obs = None
     button = ctl = bset = led = None
 
+    refused = []
+
     def refuse(message):
-        """Stop before driving: release everything opened so far, and keep the reason in the drive log."""
+        """Stop before driving: release everything opened so far, and keep the reason in the drive log. Once only: a
+        refusal raised inside the set-up's try comes back through its except, and must not close things twice."""
+        if refused:
+            raise SystemExit(message)
+        refused.append(message)
         for name, fn in (("car", lambda: car and car.close()), ("camera", lambda: cam and cam.stop()),
                          ("obstacle", lambda: obs and obs.close()), ("button", lambda: button and button.close()),
                          ("led", lambda: led and led.close())):
@@ -4500,7 +4518,7 @@ def main():
         rec = Recorder(args.speed, args.set, args.start, args.drive) if args.record else None
     except SystemExit as e:
         refuse(str(e))
-    except (ValueError, OSError, RuntimeError) as e:    # A bad course value, the camera or the motor not there: say why, release the rest.
+    except Exception as e:      # A bad course value, the camera or the motor not there, a GPIO error: say why, release the rest.
         refuse(f"cannot start: {type(e).__name__}: {e}")
     except KeyboardInterrupt:       # Ctrl+C or aicar stop while the camera and models load: release them and keep the log.
         refuse("Stopped before driving")
@@ -4553,6 +4571,8 @@ def main():
                     sweep = None
                     car.steer(0)
                 driver.hold_banner = ("BUTTON FAULT - STOPPED", (40, 40, 200))
+                if led:
+                    led.set_state(PAUSE)    # (Not "driving" any more.)
                 print(f"\n[button] the button stopped working ({button.error}): stopped. Ctrl+C or aicar stop to end", flush=True)
                 button.error = False     # Said once (False: handled, still not None).
             if ctl:
@@ -4628,6 +4648,7 @@ def main():
                         print("\n[button] steering check done: driving", flush=True)
                 if ctl.state != RUN or sweep:
                     watchdog.drive(0)
+                    driver.last_cmd, driver.speed = 0.0, 0.0    # Standing: the odometer counts nothing on, the panel shows 0.
                     prev_now = now      # Auto trim counts driving time only: a long pause must not shift the center at once.
                     if sweep:
                         car.steer(angle)
