@@ -32,6 +32,7 @@ MOTOR_PWM, MOTOR_IN1, MOTOR_IN2 = 13, 23, 24
 STEER_LIMIT = 26        # Max servo angle either side of the trimmed center.
 STEER_SCALE = 1.0       # Servo degrees per commanded degree. 1.0 means they match.
 STEER_INVERT = True     # Flip the sign when a positive angle turns the wheels left.
+MOTOR_INVERT = True     # Flip the motor: a positive speed drives backward otherwise (the motor's wires the other way round).
 CALIB_FILE = Path(__file__).with_name("calib.json")
 
 
@@ -283,6 +284,8 @@ class Car:
 
     def drive(self, speed):
         speed = max(-1.0, min(1.0, speed))
+        if MOTOR_INVERT:
+            speed = -speed      # Positive is still forward for every caller: only the wiring is turned round here.
         if speed > 0:
             self.motor.forward(speed)
         elif speed < 0:
